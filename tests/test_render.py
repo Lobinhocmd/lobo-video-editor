@@ -79,14 +79,14 @@ def test_todos_os_efeitos_de_video(ctx, media, comp):
     from lobo.core.catalog import VIDEO_EFFECTS
     ed = ctx.editor
     v = ed.add_media_clip(imp(ctx, media["video"]), 0)["clip_id"]
-    t = ed.add_text("Transparência", 0, 4)["clip_id"]
+    t = ed.add_text("Transparência", 0, 4, style={"color": "#c86432"})["clip_id"]
     base = px(comp, ctx, 1.4)
     for k in VIDEO_EFFECTS:
         for c in (v, t):
             f = ed.add_effect(c, k)["effect_id"]
             im = px(comp, ctx, 1.4)
             if k not in ("chroma_key", "saturation", "grayscale", "hue") and (k, c) != ("round_corners", t):
-                assert not np.array_equal(im, base), (k, c)
+                assert np.abs(im - base).max() > 2, (k, c)
             ed.remove_effect(c, f)
     f = ed.add_effect(v, "blur", {"radius": 0})["effect_id"]
     ed.animate(v, {f"{f}.radius": (0, 60)}, 0, 2)
