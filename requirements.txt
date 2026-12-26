@@ -1,0 +1,10 @@
+PySide6-Essentials>=6.12,<7
+av>=19,<20
+numpy>=2.4
+opencv-python-headless>=5
+mcp>=2.4,<3
+psutil>=7
+sounddevice>=0.5
+faster-whisper>=1.2,<2
+yt-dlp>=2026.12
+yt-dlp-ejs>=0.9
