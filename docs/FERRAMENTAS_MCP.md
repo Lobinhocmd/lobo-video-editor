@@ -1,6 +1,6 @@
 # Ferramentas MCP
 
-96 ferramentas. Tempos em segundos (`12.5`) ou texto (`"00:01:23.500"`). Arquivo gerado por `docs/gerar_ferramentas.py`.
+99 ferramentas. Tempos em segundos (`12.5`) ou texto (`"00:01:23.500"`). Arquivo gerado por `docs/gerar_ferramentas.py`.
 
 ## Consulta e sistema
 
@@ -51,14 +51,14 @@ PROCURA NO YOUTUBE música, efeito sonoro ou vídeo para usar no projeto. Por pa
 
 ### `download_youtube`
 
-BAIXA DO YOUTUBE o áudio (música, efeito sonoro) ou o vídeo e coloca na biblioteca do projeto. Prefira conteúdo sem copyright. A licença é conferida antes: se tiver direitos autorais e o usuário não tiver autorizado, nada é baixado. Depois use add_audio ou add_video_clip com o asset_id.
+BAIXA DO YOUTUBE o áudio (música, efeito sonoro) ou o vídeo INTEIRO e coloca na biblioteca do projeto. Prefira conteúdo sem copyright. A licença é conferida antes: se tiver direitos autorais e o usuário não tiver autorizado, nada é baixado. Depois: vídeo → watch_media (ver e ler as falas) e add_video_parts (cortar); som → add_audio.
 
 | Parâmetro | Tipo | Padrão | Descrição |
 |---|---|---|---|
 | `url` | texto | **obrigatório** | Link de um vídeo do YouTube (de search_youtube ou enviado pelo usuário) |
 | `media` | audio \| video | `audio` | audio = só o som (música, efeito sonoro); video = imagem e som |
 | `user_allowed_copyright` | sim/não | `False` | Deixe false. Use true SOMENTE se o usuário pediu esta música/vídeo ou disse, nesta conversa, que pode usar conteúdo com copyright. Nunca decida isso sozinho |
-| `max_height` | inteiro | `1080` | Resolução máxima do vídeo |
+| `max_height` | inteiro | `1080` | Resolução máxima do vídeo. Em vídeos longos (mais de 30 min) use 720 |
 | `name` | texto |  | Nome na biblioteca; omitido = título do vídeo |
 
 ### `get_media_credits`
@@ -79,12 +79,13 @@ Mídias da biblioteca do projeto e onde são usadas.
 
 ### `list_media_files`
 
-Lista vídeos, imagens e áudios de uma pasta do computador, para descobrir o caminho a importar.
+Acha vídeos, imagens e áudios que o usuário já tem no computador, do mais novo para o mais antigo. Use o path em import_media, watch_media ou add_video_parts.
 
 | Parâmetro | Tipo | Padrão | Descrição |
 |---|---|---|---|
-| `folder` | texto |  | Pasta do PC. Omitido = Downloads |
-| `contains` | texto |  |  |
+| `folder` | texto |  | Pasta do PC. Omitido = Downloads, Vídeos, Área de Trabalho e o que já foi baixado em outros projetos |
+| `contains` | texto |  | Parte do nome |
+| `kind` | video \| image \| audio |  | Só este tipo |
 
 ### `get_history`
 
@@ -260,6 +261,22 @@ Coloca um vídeo (ou um trecho dele) na timeline. Sem track_id e start, encaixa 
 | `source_in` | número \| texto | `0.0` | Início do trecho dentro do vídeo original |
 | `source_out` | número \| texto |  | Fim do trecho dentro do vídeo original |
 | `fit` | contain \| cover \| stretch \| none |  |  |
+| `on_overlap` | error \| new_track \| overwrite \| ripple |  | Se o lugar estiver ocupado: error (padrão), new_track (outra faixa), overwrite (substitui o trecho) ou ripple (empurra os próximos) |
+
+### `add_video_parts`
+
+CORTA E MONTA: coloca vários trechos de um mesmo vídeo em sequência na timeline, de uma vez (um único passo de desfazer). Escolha os tempos com watch_media.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `parts` | lista | **obrigatório** | Trechos na ordem em que devem aparecer |
+| `asset_id` | texto |  | Vídeo (ou áudio) da biblioteca |
+| `path` | texto |  | Ou um arquivo do PC |
+| `start` | número \| texto |  | Onde começa na timeline. Omitido = depois do último elemento da faixa |
+| `track_id` | texto |  | ID da faixa, ex.: V1, V2, A1. Omitido = escolha automática |
+| `fit` | contain \| cover \| stretch \| none |  | cover = preenche a tela cortando as sobras (bom para vídeo deitado em projeto vertical) |
+| `gap` | número | `0.0` | Espaço entre os trechos, em segundos |
+| `muted` | sim/não | `False` | Sem o som original |
 | `on_overlap` | error \| new_track \| overwrite \| ripple |  | Se o lugar estiver ocupado: error (padrão), new_track (outra faixa), overwrite (substitui o trecho) ou ripple (empurra os próximos) |
 
 ### `remove_clip`
@@ -969,6 +986,35 @@ Vários quadros igualmente espaçados em uma só imagem, com o tempo escrito em 
 | `end` | número \| texto |  |  |
 | `count` | inteiro | `9` |  |
 | `asset_id` | texto |  | De uma mídia original em vez da timeline |
+
+### `watch_media`
+
+ASSISTE a um vídeo (do YouTube ou do PC), inteiro ou por partes: devolve os quadros com o tempo de cada um e as FALAS com os minutos. Comece pelo vídeo todo para entender; depois repita com start/end nos trechos interessantes; por fim corte com add_video_parts. Não altera a timeline.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `asset_id` | texto |  | Vídeo ou áudio da biblioteca |
+| `path` | texto |  | Ou um arquivo do PC, que é importado (veja list_media_files) |
+| `start` | número \| texto | `0.0` | Tempo dentro do vídeo original |
+| `end` | número \| texto |  | Omitido = até o fim |
+| `frames` | inteiro | `12` | Quadros espalhados pelo trecho; 0 = só as falas |
+| `speech` | sim/não | `True` |  |
+| `moments` | sim/não | `False` | Incluir trocas de cena e momentos de som forte (impactos, gritos, batidas), ótimos pontos de corte. Trecho de até 2 minutos |
+| `accurate` | sim/não | `False` | Reouvir com o reconhecimento local em vez das legendas automáticas do YouTube |
+| `language` | texto |  | Idioma da fala, ex.: 'pt'. Omitido = detectar |
+
+### `remove_image_background`
+
+TIRA O FUNDO de uma imagem (pessoa, bicho, objeto), no próprio computador. Cria uma mídia nova com transparência; a original não muda. Devolve o resultado sobre xadrez para você conferir. Depois use add_image_overlay com o asset_id.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `asset_id` | texto |  | Imagem da biblioteca, ou um vídeo junto com time |
+| `path` | texto |  | Ou um arquivo de imagem do PC |
+| `clip_id` | texto |  | Ou uma imagem que já está na timeline: é trocada no lugar |
+| `time` | número \| texto |  | Só para vídeo: recorta o assunto do quadro nesse instante e cria uma imagem (figurinha) |
+| `crop` | sim/não | `False` | Cortar as sobras transparentes em volta |
+| `quality` | auto \| melhor \| leve | `auto` | auto escolhe pela memória livre |
 
 ### `get_video_thumbnail`
 

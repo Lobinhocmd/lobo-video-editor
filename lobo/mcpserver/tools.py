@@ -304,7 +304,7 @@ def search_youtube(query: Annotated[str, Field(description="O que procurar. Em i
     if "results" not in r:
         return r
     rule = {"livre": "O usuário só permite conteúdo livre.", "liberado": "O usuário liberou qualquer conteúdo; ainda assim, prefira os livres quando servirem.",
-            "perguntar": "Itens 'protegido' só com autorização do usuário."}[y.policy]
+            "perguntar": "Itens 'protegido' só com autorização do usuário. Pedir um vídeo, canal ou música específica já é autorização para aquele item; na dúvida, pergunte em vez de desistir."}[y.policy]
     out: dict[str, Any] = {**r, "rule": rule, "license_meaning": {"creative_commons": "marcado como Creative Commons por quem postou; dê o crédito (get_media_credits). Muita gente marca música que não é dela: desconfie de nome de artista, filme ou jogo famoso e pule itens com 'warning'",
            "declarada_livre": "o autor diz que é livre; a condição exata fica na página do vídeo", "protegido": "tem direitos autorais"}}
     if not r["results"]:
@@ -317,9 +317,9 @@ def download_youtube(url: Annotated[str, Field(description="Link de um vídeo do
                      media: Annotated[Literal["audio", "video"], Field(description="audio = só o som (música, efeito sonoro); video = imagem e som")] = "audio",
                      user_allowed_copyright: Annotated[bool, Field(
                          description="Deixe false. Use true SOMENTE se o usuário pediu esta música/vídeo ou disse, nesta conversa, que pode usar conteúdo com copyright. Nunca decida isso sozinho")] = False,
-                     max_height: Annotated[int, Field(ge=144, le=2160, description="Resolução máxima do vídeo")] = 1080,
+                     max_height: Annotated[int, Field(ge=144, le=2160, description="Resolução máxima do vídeo. Em vídeos longos (mais de 30 min) use 720")] = 1080,
                      name: Annotated[str, Field(description="Nome na biblioteca; omitido = título do vídeo")] = "") -> dict:
-    """BAIXA DO YOUTUBE o áudio (música, efeito sonoro) ou o vídeo e coloca na biblioteca do projeto. Prefira conteúdo sem copyright. A licença é conferida antes: se tiver direitos autorais e o usuário não tiver autorizado, nada é baixado. Depois use add_audio ou add_video_clip com o asset_id."""
+    """BAIXA DO YOUTUBE o áudio (música, efeito sonoro) ou o vídeo INTEIRO e coloca na biblioteca do projeto. Prefira conteúdo sem copyright. A licença é conferida antes: se tiver direitos autorais e o usuário não tiver autorizado, nada é baixado. Depois: vídeo → watch_media (ver e ler as falas) e add_video_parts (cortar); som → add_audio."""
     return _wait(ctx.youtube.download(url, media, user_allowed_copyright, max_height, name, **_caller()), 50)
 
 
@@ -338,28 +338,48 @@ def list_project_assets(kind: Optional[Literal["video", "image", "audio"]] = Non
             "transcriptions": d["transcriptions"]}
 
 
-@tool("sistema", lambda a: f"Procurando mídias em {_nm(a['folder']) or 'Downloads'}", True)
-def list_media_files(folder: Annotated[Optional[str], Field(description="Pasta do PC. Omitido = Downloads")] = None,
-                     contains: str = "") -> dict:
-    """Lista vídeos, imagens e áudios de uma pasta do computador, para descobrir o caminho a importar."""
+@tool("sistema", lambda a: f"Procurando mídias em {_nm(a['folder']) or 'pastas de vídeo do PC'}", True)
+def list_media_files(folder: Annotated[Optional[str], Field(description="Pasta do PC. Omitido = Downloads, Vídeos, Área de Trabalho e o que já foi baixado em outros projetos")] = None,
+                     contains: Annotated[str, Field(description="Parte do nome")] = "",
+                     kind: Annotated[Optional[Literal["video", "image", "audio"]], Field(description="Só este tipo")] = None) -> dict:
+    """Acha vídeos, imagens e áudios que o usuário já tem no computador, do mais novo para o mais antigo. Use o path em import_media, watch_media ou add_video_parts."""
     from ..media.probe import AUDIO_EXT, IMAGE_EXT, MEDIA_EXT
-    from ..paths import downloads_dir
-    p = Path(folder.strip('" ')) if folder else downloads_dir()
-    if not p.is_dir():
-        raise EditorError(f"Pasta não encontrada: {p}")
-    out = []
-    for f in p.iterdir():
-        e = f.suffix.lower()
-        if e in MEDIA_EXT and contains.lower() in f.name.lower():
+    from ..paths import downloads_dir, user_dir
+    if folder:
+        roots = [Path(folder.strip('" '))]
+        if not roots[0].is_dir():
+            raise EditorError(f"Pasta não encontrada: {roots[0]}")
+    else:
+        mine = ctx.projects.folder
+        roots = [downloads_dir(), user_dir("Videos"), user_dir("Desktop")]
+        for p in ctx.projects.list_projects():
+            if not mine or Path(p["folder"]) != mine:
+                roots += [Path(p["folder"]) / "assets" / k for k in ("videos", "audio", "images")]
+    out, dirs, seen = [], [], set()
+    for root in roots:
+        try:
+            items = list(root.iterdir())
+        except OSError:
+            continue
+        if folder or root == roots[0]:
+            dirs += sorted(x.name for x in items if x.is_dir() and not x.name.startswith("."))[:40]
+        for f in items:
+            e = f.suffix.lower()
+            if e not in MEDIA_EXT or contains.lower() not in f.name.lower():
+                continue
+            k = "image" if e in IMAGE_EXT else "audio" if e in AUDIO_EXT else "video"
+            if kind and k != kind:
+                continue
             try:
                 st = f.stat()
             except OSError:
                 continue
-            out.append({"path": str(f), "kind": "image" if e in IMAGE_EXT else "audio" if e in AUDIO_EXT else "video",
-                        "size_mb": round(st.st_size / 1048576, 2), "_m": st.st_mtime})
-    out.sort(key=lambda x: -x.pop("_m") if "_m" in x else 0)
-    dirs = sorted(x.name for x in p.iterdir() if x.is_dir() and not x.name.startswith("."))[:40]
-    return {"folder": str(p), "files": out[:80], "total": len(out), "subfolders": dirs}
+            if st.st_ino and (st.st_dev, st.st_ino) in seen:            # o mesmo arquivo, ligado a um projeto
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            out.append((st.st_mtime, {"path": str(f), "kind": k, "size_mb": round(st.st_size / 1048576, 2)}))
+    out.sort(key=lambda x: -x[0])
+    return {"folders": [str(r) for r in roots[:3]] if not folder else str(roots[0]), "files": [x for _, x in out[:80]], "total": len(out), "subfolders": dirs}
 
 
 @tool("edicao", lambda a: f"Removendo {_nm(a['asset_id'])} da biblioteca")
@@ -538,6 +558,29 @@ def add_video_clip(asset_id: Optional[str] = None,
     """Coloca um vídeo (ou um trecho dele) na timeline. Sem track_id e start, encaixa no fim da V1."""
     return ctx.editor.add_media_clip(_asset_ref(asset_id, path), _pt(start), track_id, parse_time(source_in), _pt(source_out),
                                      on_overlap=on_overlap, fit=fit)
+
+
+class Part(BaseModel):
+    start: Time = Field(description="Início dentro do vídeo original (segundos ou MM:SS)")
+    end: Time = Field(description="Fim dentro do vídeo original")
+    speed: float = Field(default=1.0, ge=0.1, le=16, description="0.5 = câmera lenta")
+    name: str = Field(default="", description="Nome curto do trecho")
+
+
+@tool("edicao", lambda a: f"Montando {len(a['parts'])} trechos de {_nm(a['asset_id'] or a['path'])}")
+def add_video_parts(parts: Annotated[list[Part], Field(min_length=1, max_length=100, description="Trechos na ordem em que devem aparecer")],
+                    asset_id: Annotated[Optional[str], Field(description="Vídeo (ou áudio) da biblioteca")] = None,
+                    path: Annotated[Optional[str], Field(description="Ou um arquivo do PC")] = None,
+                    start: Annotated[Optional[Time], Field(description="Onde começa na timeline. Omitido = depois do último elemento da faixa")] = None,
+                    track_id: OptTrack = None,
+                    fit: Annotated[Optional[Literal["contain", "cover", "stretch", "none"]], Field(
+                        description="cover = preenche a tela cortando as sobras (bom para vídeo deitado em projeto vertical)")] = None,
+                    gap: Annotated[float, Field(ge=0, description="Espaço entre os trechos, em segundos")] = 0.0,
+                    muted: Annotated[bool, Field(description="Sem o som original")] = False, on_overlap: Overlap = None) -> dict:
+    """CORTA E MONTA: coloca vários trechos de um mesmo vídeo em sequência na timeline, de uma vez (um único passo de desfazer). Escolha os tempos com watch_media."""
+    ps = [{"start": parse_time(p.start), "end": parse_time(p.end), "speed": p.speed, "name": p.name} for p in parts]
+    c = ctx.editor.add_media_parts(_asset_ref(asset_id, path), ps, _pt(start), track_id, gap, fit, muted, on_overlap)
+    return {"clips": c, "track_id": c[0]["track_id"], "start": c[0]["start"], "end": c[-1]["end"]}
 
 
 @tool("edicao", lambda a: f"Removendo {len(a['clip_ids']) if a['clip_ids'] else 1} elemento(s): {', '.join(_nm(i) for i in (a['clip_ids'] or [a['clip_id']])[:4])}")
@@ -1316,19 +1359,12 @@ def capture_frame(time: Annotated[Optional[Time], Field(description="Omitido = p
     return [info, Image(data=encode_jpeg(img), format="jpeg")]
 
 
-@tool("render", lambda a: "Montando folha de quadros", True)
-def get_contact_sheet(start: Time = 0.0, end: Optional[Time] = None, count: Annotated[int, Field(ge=2, le=24)] = 9,
-                      asset_id: Annotated[Optional[str], Field(description="De uma mídia original em vez da timeline")] = None) -> list:
-    """Vários quadros igualmente espaçados em uma só imagem, com o tempo escrito em cada um. Ótimo para entender um vídeo ou revisar a edição."""
+def _sheet(a: float, b: float, count: int, asset_id: Optional[str]) -> tuple[list[float], Any]:
+    """Quadros espaçados por igual em uma imagem só, cada um com o seu tempo."""
     import cv2
     from ..render.textdraw import qimage_array
-    d = ctx.editor.require()
-    total = ctx.editor.asset(asset_id)["duration"] if asset_id else doc_duration(d)
-    a, b = parse_time(start), min(total, _pt(end) or total)
-    if b <= a:
-        raise EditorError("Intervalo vazio.")
     times = [a + (b - a) * (i + 0.5) / count for i in range(count)]
-    cols = {2: 2, 3: 3, 4: 2}.get(count, 3 if count <= 9 else 4)
+    cols = {1: 1, 2: 2, 3: 3, 4: 2}.get(count, 3 if count <= 9 else 4)
     tiles = []
     for t in times:
         im = qimage_array(_render(t, 420, asset_id))[:, :, :3].copy()
@@ -1341,9 +1377,114 @@ def get_contact_sheet(start: Time = 0.0, end: Optional[Time] = None, count: Anno
     if sheet.shape[0] > 1600:
         k = 1600 / sheet.shape[0]
         sheet = cv2.resize(sheet, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    return [{"times": [round(t, 3) for t in times], "order": "linha por linha, da esquerda para a direita"},
-            Image(data=buf.tobytes(), format="jpeg")]
+    _, buf = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return [round(t, 3) for t in times], Image(data=buf.tobytes(), format="jpeg")
+
+
+@tool("render", lambda a: "Montando folha de quadros", True)
+def get_contact_sheet(start: Time = 0.0, end: Optional[Time] = None, count: Annotated[int, Field(ge=2, le=24)] = 9,
+                      asset_id: Annotated[Optional[str], Field(description="De uma mídia original em vez da timeline")] = None) -> list:
+    """Vários quadros igualmente espaçados em uma só imagem, com o tempo escrito em cada um. Ótimo para entender um vídeo ou revisar a edição."""
+    d = ctx.editor.require()
+    total = ctx.editor.asset(asset_id)["duration"] if asset_id else doc_duration(d)
+    a, b = parse_time(start), min(total, _pt(end) or total)
+    if b <= a:
+        raise EditorError("Intervalo vazio.")
+    times, img = _sheet(a, b, count, asset_id)
+    return [{"times": times, "order": "linha por linha, da esquerda para a direita"}, img]
+
+
+def _clock(t: float) -> str:
+    return fmt_time(t)[:-2] if t >= 3600 else fmt_time(t)[3:-2]
+
+
+@tool("render", lambda a: f"Assistindo {_nm(a['asset_id'] or a['path'])}" + (f" de {_tm(a['start'] or 0)} a {_tm(a['end'])}" if a["end"] else ""))
+def watch_media(asset_id: Annotated[Optional[str], Field(description="Vídeo ou áudio da biblioteca")] = None,
+                path: Annotated[Optional[str], Field(description="Ou um arquivo do PC, que é importado (veja list_media_files)")] = None,
+                start: Annotated[Time, Field(description="Tempo dentro do vídeo original")] = 0.0,
+                end: Annotated[Optional[Time], Field(description="Omitido = até o fim")] = None,
+                frames: Annotated[int, Field(ge=0, le=24, description="Quadros espalhados pelo trecho; 0 = só as falas")] = 12,
+                speech: bool = True,
+                moments: Annotated[bool, Field(description="Incluir trocas de cena e momentos de som forte (impactos, gritos, batidas), ótimos pontos de corte. Trecho de até 2 minutos")] = False,
+                accurate: Annotated[bool, Field(description="Reouvir com o reconhecimento local em vez das legendas automáticas do YouTube")] = False,
+                language: Annotated[Optional[str], Field(description="Idioma da fala, ex.: 'pt'. Omitido = detectar")] = None) -> list:
+    """ASSISTE a um vídeo (do YouTube ou do PC), inteiro ou por partes: devolve os quadros com o tempo de cada um e as FALAS com os minutos. Comece pelo vídeo todo para entender; depois repita com start/end nos trechos interessantes; por fim corte com add_video_parts. Não altera a timeline."""
+    a = ctx.editor.asset(_asset_ref(asset_id, path))
+    if a["kind"] == "image":
+        raise EditorError("Isso é uma imagem: use capture_frame com asset_id para vê-la.")
+    t0, t1 = parse_time(start), min(a["duration"], _pt(end) or a["duration"])
+    if t1 - t0 < 0.05:
+        raise EditorError(f"Intervalo vazio: a mídia tem {_clock(a['duration'])}.")
+    out: dict[str, Any] = {"asset_id": a["id"], "name": a["name"], "duration": round(a["duration"], 2), "from": _r(t0, 3), "to": _r(t1, 3)}
+    if speech and a.get("has_audio"):
+        d = ctx.transcripts.covering(a["id"], t0, t1, accurate)
+        if not d and t1 - t0 <= 300:
+            j = ctx.transcripts.transcribe_part(a, t0, t1, language, **_caller())
+            limit = time.time() + 40
+            while not j.ended and time.time() < limit:
+                time.sleep(0.1)
+            if j.status == "error":
+                out["speech_note"] = f"Não consegui ouvir este trecho: {j.error}"
+            d = ctx.transcripts.covering(a["id"], t0, t1, accurate) if j.ended else None
+            if not j.ended:
+                out["speech_note"] = f"Ainda ouvindo ({j.message}). Chame de novo daqui a pouco com o mesmo trecho; job_id {j.id}."
+        elif not d:
+            out["speech_note"] = ("Falas ainda não reconhecidas em um trecho tão longo. Peça até 5 minutos por vez, ou transcreva tudo com "
+                                  f"start_transcription(asset_id='{a['id']}') (cerca de {max(1, round(a['duration'] / 300))} min).")
+        if d:
+            lines, size = [], 0
+            for x in d["segments"]:
+                if x["end"] <= t0 or x["start"] >= t1:
+                    continue
+                ln = f"[{_clock(x['start'])}–{_clock(x['end'])}] {x['text']}"
+                size += len(ln)
+                if size > 14000:
+                    out["speech_continues_at"] = x["start"]
+                    break
+                lines.append(ln)
+            out.update(speech=lines, speech_source=d["model"], language=d["language"], transcription_id=d["id"])
+            if not lines:
+                out["speech_note"] = "Ninguém fala neste trecho."
+    elif speech:
+        out["speech_note"] = "Esta mídia não tem som."
+    if moments:
+        if t1 - t0 > 120:
+            out["moments_note"] = "moments vale para trechos de até 2 minutos."
+        else:
+            from ..media.inspect import describe
+            out.update(describe(ctx, a, t0, t1))
+    res: list = [out]
+    if frames and a["kind"] == "video":
+        out["frame_times"], img = _sheet(t0, t1, frames, a["id"])
+        res.append(img)
+    return res
+
+
+@tool("render", lambda a: f"Tirando o fundo de {_nm(a['clip_id'] or a['asset_id'] or a['path'])}")
+def remove_image_background(asset_id: Annotated[Optional[str], Field(description="Imagem da biblioteca, ou um vídeo junto com time")] = None,
+                            path: Annotated[Optional[str], Field(description="Ou um arquivo de imagem do PC")] = None,
+                            clip_id: Annotated[Optional[str], Field(description="Ou uma imagem que já está na timeline: é trocada no lugar")] = None,
+                            time: Annotated[Optional[Time], Field(description="Só para vídeo: recorta o assunto do quadro nesse instante e cria uma imagem (figurinha)")] = None,
+                            crop: Annotated[bool, Field(description="Cortar as sobras transparentes em volta")] = False,
+                            quality: Annotated[Literal["auto", "melhor", "leve"], Field(description="auto escolhe pela memória livre")] = "auto") -> list:
+    """TIRA O FUNDO de uma imagem (pessoa, bicho, objeto), no próprio computador. Cria uma mídia nova com transparência; a original não muda. Devolve o resultado sobre xadrez para você conferir. Depois use add_image_overlay com o asset_id."""
+    from ..media.probe import read_image
+    ref = None if clip_id else _asset_ref(asset_id, path)
+    first = ctx.cutout.needs_download(quality)
+    r = _wait(ctx.cutout.start(ref, clip_id, _pt(time), crop, quality, **_caller()), 50)
+    if "asset_id" not in r:
+        if first:
+            r["note"] = "Baixando o modelo de recorte (só na primeira vez). " + r["note"]
+        return [r]
+    import cv2
+    im = read_image(ctx.media.path(ctx.editor.asset(r["asset_id"])))
+    k = min(1.0, 640 / max(im.shape[:2]))
+    im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    y, x = np.indices(im.shape[:2])
+    board = np.where(((x // 16 + y // 16) % 2)[:, :, None], 205, 150).astype(np.float32)
+    view = im[:, :, :3] + board * (1 - im[:, :, 3:].astype(np.float32) / 255)
+    _, buf = cv2.imencode(".jpg", view.clip(0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 82])
+    return [r, Image(data=buf.tobytes(), format="jpeg")]
 
 
 @tool("render", lambda a: f"Consultando miniatura de {_nm(a['asset_id'])}", True)

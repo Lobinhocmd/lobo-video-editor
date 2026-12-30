@@ -85,10 +85,10 @@ class MediaService:
         self.analyze(asset)
         return asset
 
-    def register_generated(self, p: Path, name: str) -> dict[str, Any]:
+    def register_generated(self, p: Path, name: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         info = probe(p)
         rel, _ = self.projects.store_file(p, "generated")
-        asset = {"id": new_id("asset"), "name": name, "path": rel, "original_path": str(p), "storage": "projeto", **info}
+        asset = {"id": new_id("asset"), "name": name, "path": rel, "original_path": str(p), "storage": "projeto", **info, **(extra or {})}
         self.editor.add_asset(asset)
         self.analyze(asset)
         return asset

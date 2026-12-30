@@ -5,8 +5,10 @@ Editor de vídeo não linear para Windows com servidor MCP local: você e a IA e
 ![Janela do editor com um projeto só de áudio e texto](docs/imagens/editor.png)
 
 - **Edição completa:** timeline com várias faixas, cortes, transições, efeitos, keyframes, textos animados e mixagem.
-- **96 ferramentas para a IA:** o que dá para fazer na janela, o Claude (ou outro cliente MCP) também faz, e você vê acontecer.
+- **99 ferramentas para a IA:** o que dá para fazer na janela, o Claude (ou outro cliente MCP) também faz, e você vê acontecer.
 - **Legendas:** transcrição no próprio PC com Whisper, correção e estilos prontos.
+- **Vídeo pronto vira edição:** a IA assiste a um vídeo por partes (quadros e falas com os minutos), escolhe os trechos e monta.
+- **Tirar o fundo** de imagens ou do quadro de um vídeo, no próprio PC.
 - **Exportação** em segundo plano, com aceleração da placa de vídeo quando existe.
 - **YouTube:** ouvir e baixar música, efeito ou vídeo, com a licença à vista.
 - **Edição não destrutiva:** seus arquivos originais nunca são alterados.
@@ -44,6 +46,18 @@ Na aba Mídias, o botão **YouTube** procura (ou recebe um link) e baixa música
 Em Projeto > Configurações, "Downloads do YouTube" decide o que pode entrar: *Só conteúdo livre*, *Livres; protegidos só se eu deixar* (padrão) ou *Qualquer conteúdo, sem perguntar*. A IA não consegue mudar essa opção. A licença exibida é a que o autor informou; os termos do YouTube restringem downloads, e publicar conteúdo protegido pode gerar bloqueio ou reivindicação.
 
 O YouTube exige um interpretador de JavaScript: o editor usa o Node 22+ ou o Deno, se existirem, ou baixa o Deno na primeira vez. Quando o YouTube muda e um pedido falha, a versão nova do yt-dlp é baixada do PyPI para `%APPDATA%\Lobo\VideoEditor\tools`.
+
+### Editar a partir de um vídeo pronto
+
+Vale para um vídeo do YouTube ou um que já está no computador. Peça à IA, por exemplo: "assiste esse vídeo e monta um corte de 30 segundos com as melhores partes". Ela usa:
+
+- `list_media_files` para achar vídeos em Downloads, Vídeos, Área de Trabalho e outros projetos;
+- `watch_media` para ver quadros e ler as falas do vídeo inteiro ou de um trecho. As falas vêm das legendas do YouTube, quando existem, ou do reconhecimento local, que ouve só o trecho pedido. `moments` aponta impactos e trocas de cena;
+- `add_video_parts` para colocar vários trechos em sequência de uma vez.
+
+### Tirar o fundo
+
+Clique com o botão direito em uma imagem, na aba Mídias ou na timeline, e escolha **Tirar o fundo**. A original não muda. O modelo de recorte (170 MB) é baixado na primeira vez; com pouca memória livre, o editor usa um modelo menor, menos preciso.
 
 ### Fundo automático
 

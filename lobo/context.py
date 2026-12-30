@@ -17,6 +17,7 @@ from .player import Player
 from .render.compositor import Compositor
 from .system.resources import ResourceMonitor
 from .transcription import TranscriptionService
+from .cutout import CutoutService
 from .youtube import YouTubeService
 
 
@@ -32,6 +33,7 @@ class AppContext:
         self.exports = ExportService(self)
         self.transcripts = TranscriptionService(self)
         self.youtube = YouTubeService(self)
+        self.cutout = CutoutService(self)
         self.resources = ResourceMonitor()
         self.selection: list[str] = []
         self.selection_changed = Signal()       # (lista de ids)

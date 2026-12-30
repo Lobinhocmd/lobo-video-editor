@@ -265,9 +265,19 @@ class Library(QWidget):
         m.addAction("Colocar no cursor", lambda: tl.place(p, self.ctx.player.clock(), None))
         if a.get("has_audio"):
             m.addAction("Transcrever a fala", lambda: self.transcribe(a["id"]))
+        if a["kind"] == "image":
+            m.addAction("Tirar o fundo", lambda: self._cutout(a["id"]))
         m.addSeparator()
         m.addAction("Remover da biblioteca", lambda: self._remove(a))
         m.exec(at)
+
+    def _cutout(self, asset_id: str) -> None:
+        try:
+            self.ctx.cutout.start(asset_id, client="Você", source="usuario")
+        except ValueError as e:
+            self.message.emit(str(e), "error")
+            return
+        self.message.emit("Tirando o fundo. A imagem recortada aparece aqui em Mídias quando terminar.", "info")
 
     def _remove(self, a: dict) -> None:
         from .common import confirm

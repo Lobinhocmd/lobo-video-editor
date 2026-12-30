@@ -41,20 +41,20 @@ def bundled_tools_file() -> Path:
 def token_file() -> Path: return mcp_dir() / "token.txt"
 
 
-def downloads_dir() -> Path:
-    override = os.environ.get("LOBO_DOWNLOADS")
-    if override:
-        return Path(override)
+_KNOWN = {"Downloads": "374DE290-123F-4565-9164-39C4925E467B", "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC",
+          "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"}
+
+
+def user_dir(name: str) -> Path:
+    """Pasta pessoal do Windows (Downloads, Videos, Desktop), mesmo que o usuário a tenha mudado de lugar."""
+    if os.environ.get("LOBO_DOWNLOADS"):                     # testes: nunca olha as pastas reais
+        d = Path(os.environ["LOBO_DOWNLOADS"])
+        return d if name == "Downloads" else d.parent / name
     if sys.platform == "win32":
         try:
             import ctypes
-            from ctypes import wintypes
-
-            class GUID(ctypes.Structure):
-                _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD),
-                            ("d", ctypes.c_ubyte * 8)]
-            g = GUID(0x374DE290, 0x123F, 0x4565,
-                     (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+            import uuid
+            g = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(_KNOWN[name]).bytes_le)
             out = ctypes.c_wchar_p()
             if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
                 p = Path(out.value)
@@ -62,7 +62,11 @@ def downloads_dir() -> Path:
                 return p
         except Exception:
             pass
-    return Path.home() / "Downloads"
+    return Path.home() / name
+
+
+def downloads_dir() -> Path:
+    return user_dir("Downloads")
 
 
 def is_frozen() -> bool:

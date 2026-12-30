@@ -830,6 +830,8 @@ class Timeline(QAbstractScrollArea):
                 m.addAction("Ativar som" if c["muted"] else "Silenciar", lambda: self._do(lambda: ed.set_properties(c["id"], muted=not c["muted"])))
                 m.addAction("Transcrever a fala", lambda: self._do(lambda: self.ctx.transcripts.start(clip_id=c["id"], client="Você", source="usuario")))
             m.addSeparator()
+            if c["kind"] == "image":
+                m.addAction("Tirar o fundo", lambda: self._do(lambda: self.ctx.cutout.start(clip_id=c["id"], client="Você", source="usuario")))
             m.addAction("Remover\tDel", self.delete)
             m.addAction("Remover e fechar o espaço\tShift+Del", lambda: self.delete(True))
         elif h[0] == "transition":

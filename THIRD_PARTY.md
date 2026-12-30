@@ -21,6 +21,6 @@ O Lobo Video Editor usa estes projetos. O executável distribuído leva cópias 
 | [yt-dlp-ejs](https://github.com/yt-dlp/ejs) | parte do yt-dlp | Unlicense, MIT, ISC |
 | [PyInstaller](https://pyinstaller.org) | gera o executável | GPL-2.0-or-later com exceção para os programas gerados |
 
-Baixados só quando necessário, e não incluídos: modelos Whisper (MIT, OpenAI) e [Deno](https://deno.com) (MIT).
+Baixados só quando necessário, e não incluídos: modelos Whisper (MIT, OpenAI), modelos de recorte [IS-Net](https://github.com/xuebinqin/DIS) e [U²-Net](https://github.com/xuebinqin/U-2-Net) (Apache-2.0), nas versões ONNX publicadas pelo [rembg](https://github.com/danielgatis/rembg), e [Deno](https://deno.com) (MIT).
 
 O código-fonte de cada componente está nos endereços acima, nas versões listadas na pasta `_internal` do programa (`*.dist-info`).

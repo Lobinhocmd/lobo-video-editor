@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ from . import paths, subtitles
 from .config import atomic_write
 from .core.anim import source_times
 from .core.editor import EditorError
-from .core.model import TEXT_PRESETS, iter_clips, new_id, now_iso, preset_style
+from .core.model import TEXT_PRESETS, fmt_time, iter_clips, new_id, now_iso, preset_style
 from .workers.transcribe import MODEL_MB, MODEL_RAM_MB, model_ready
 
 MODELS = tuple(MODEL_MB)
@@ -25,6 +26,8 @@ class TranscriptionService:
         self.job_of: dict[str, str] = {}
         self._cache: dict[str, dict[str, Any]] = {}
         self._folder_of: dict[str, Path] = {}
+        self._part_job: dict[tuple[str, str], Any] = {}  # (pasta, mídia) → transcrição de trecho em andamento
+        self._lock = threading.Lock()
         ctx.projects.opened.connect(lambda _f: self._cache.clear())
 
     def models(self) -> list[dict[str, Any]]:
@@ -66,6 +69,8 @@ class TranscriptionService:
         data = {"id": tid, "name": name, "source": "asset" if asset else "timeline",
                 "asset_id": asset["id"] if asset else None, "model": model, "language": language or "", "segments": [],
                 "created": now_iso(), "status": "running"}
+        if asset and (start or end) and (end or asset["duration"]) - (start or 0) < asset["duration"] - 1:
+            data["ranges"] = [[float(start or 0), float(end or asset["duration"])]]
         self.live[tid], self._folder_of[tid] = data, folder
         payload = {"folder": str(folder), "source": data["source"], "asset_id": data["asset_id"],
                    "path": self.ctx.media.path(asset) if asset else None, "doc": doc if not asset else None,
@@ -108,7 +113,95 @@ class TranscriptionService:
         if self.ctx.projects.folder == folder:
             entry = {k: data[k] for k in ("id", "name", "source", "asset_id", "model", "language", "created")}
             entry.update(file=f"assets/subtitles/{data['id']}.json", segments=len(data["segments"]))
-            self.ctx.projects.set_meta_saved(lambda d: d["transcriptions"].append(dict(entry)))
+            entry.update({k: data[k] for k in ("partial", "captions") if data.get(k)})
+
+            def put(d: dict[str, Any]) -> None:
+                d["transcriptions"][:] = [t for t in d["transcriptions"] if t["id"] != data["id"]] + [dict(entry)]
+            self.ctx.projects.set_meta_saved(put)
+
+    # ------------------------------------------------------------ falas de um trecho
+    def store_captions(self, asset: dict[str, Any], segments: list[dict[str, Any]], language: str, automatic: bool) -> dict[str, Any]:
+        data = {"id": new_id("transc"), "name": asset["name"], "source": "asset", "asset_id": asset["id"],
+                "model": "legendas automáticas do YouTube" if automatic else "legendas do autor no YouTube", "language": language,
+                "segments": segments, "created": now_iso(), "status": "done", "captions": True}
+        self._store(self.ctx.projects.folder, data)
+        self._cache[data["id"]] = data
+        return data
+
+    def of_asset(self, asset_id: str) -> list[dict[str, Any]]:
+        """Transcrições prontas desta mídia: as feitas por inteiro antes, depois as por trecho e as legendas do YouTube."""
+        out = []
+        for t in reversed(self.ctx.editor.require()["transcriptions"]):
+            if t.get("asset_id") == asset_id:
+                try:
+                    d = self.get(t["id"])
+                except EditorError:
+                    continue
+                if d["status"] == "done":
+                    out.append(d)
+        return sorted(out, key=lambda d: (bool(d.get("captions")), bool(d.get("partial"))))
+
+    @staticmethod
+    def _missing(d: dict[str, Any], a: float, b: float) -> tuple[float, float] | None:
+        """Parte de a–b que esta transcrição ainda não cobre."""
+        if not d.get("ranges"):
+            return None
+        for x, y in sorted(d["ranges"]):
+            if x <= a + 0.05 < y:
+                a = y
+            if x < b - 0.05 <= y:
+                b = x
+        return (a, b) if b - a > 0.3 else None
+
+    def covering(self, asset_id: str, a: float, b: float, accurate: bool = False) -> dict[str, Any] | None:
+        return next((d for d in self.of_asset(asset_id) if not (accurate and d.get("captions")) and not self._missing(d, a, b)), None)
+
+    def transcribe_part(self, asset: dict[str, Any], a: float, b: float, language: str | None = None, *, client: str = "Editor",
+                        source: str = "sistema") -> Any:
+        """Transcreve só o trecho pedido e junta aos trechos já ouvidos desta mídia."""
+        folder = self.ctx.projects.folder
+        key = (str(folder), asset["id"])
+        with self._lock:
+            j = self._part_job.get(key)
+            if j and not j.ended:
+                return j
+            hold = next((d for d in self.of_asset(asset["id"]) if d.get("partial")), None)
+            miss = self._missing(hold, a, b) if hold else (a, b)
+            a, b = miss or (a, b)
+            a, b = max(0.0, a - 0.6), min(asset["duration"], b + 0.6)
+            model = self.ctx.settings.get("whisper_model", "base")
+            lang = language or (hold or {}).get("language") or next((d["language"] for d in self.of_asset(asset["id"]) if d["language"]), None)
+
+            def run(job: Any) -> dict[str, Any]:
+                new: list[dict[str, Any]] = []
+
+                def ev(e: dict[str, Any]) -> None:
+                    if e["event"] == "segment":
+                        new.append(e["segment"])
+                        self.ctx.jobs.progress(job, e["p"], "Ouvindo o trecho")
+                    elif e["event"] == "progress":
+                        self.ctx.jobs.progress(job, e.get("p"), e.get("stage"))
+                r = self.ctx.jobs.run_worker(job, "transcribe", {
+                    "folder": str(folder), "source": "asset", "asset_id": asset["id"], "path": self.ctx.media.path(asset), "start": a, "end": b,
+                    "model": model, "language": lang, "words": True, "models_dir": str(paths.models_dir())}, ev)
+                d = hold or {"id": new_id("transc"), "name": asset["name"], "source": "asset", "asset_id": asset["id"], "model": model,
+                             "language": r["language"], "segments": [], "created": now_iso(), "status": "done", "partial": True, "ranges": []}
+                old = [s for s in d["segments"] if not a < (s["start"] + s["end"]) / 2 < b]
+                segs = sorted(old + new, key=lambda s: s["start"])
+                rg: list[list[float]] = []
+                for x, y in sorted([*d["ranges"], [a, b]]):
+                    if rg and x <= rg[-1][1] + 0.05:
+                        rg[-1][1] = max(rg[-1][1], y)
+                    else:
+                        rg.append([round(x, 3), round(y, 3)])
+                d = {**d, "segments": [{**s, "i": i} for i, s in enumerate(segs)], "ranges": rg}
+                self._store(folder, d)
+                if self.ctx.projects.folder == folder:
+                    self._cache[d["id"]] = d
+                return {"transcription_id": d["id"], "segments": len(new), "from": round(a, 2), "to": round(b, 2)}
+            j = self._part_job[key] = self.ctx.jobs.submit("listen_part", f"Ouvindo {fmt_time(a)[3:-4]}–{fmt_time(b)[3:-4]} de \"{asset['name']}\"", run,
+                                                           heavy=True, category="transcricao", client=client, source=source, target=asset["name"])
+            return j
 
     def import_file(self, path: str, asset_id: str | None = None) -> dict[str, Any]:
         p = Path(str(path).strip('" '))
@@ -136,8 +229,9 @@ class TranscriptionService:
             mine = [k for k in self.live if self._folder_of.get(k) == self.ctx.projects.folder]
             if mine:                                     # só transcrições deste projeto
                 tid = mine[-1]
-            elif doc["transcriptions"]:
-                tid = doc["transcriptions"][-1]["id"]
+            elif doc["transcriptions"]:                  # as completas valem mais que trechos soltos e legendas baixadas
+                ts = doc["transcriptions"]
+                tid = next((t for t in reversed(ts) if not t.get("partial") and not t.get("captions")), ts[-1])["id"]
             else:
                 raise EditorError("Este projeto ainda não tem transcrição. Inicie com start_transcription.")
         if tid in self.live:

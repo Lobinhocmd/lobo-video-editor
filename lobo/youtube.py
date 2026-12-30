@@ -151,8 +151,14 @@ class YouTubeService:
                 a = self.ctx.media.import_file(str(dest), name or src["title"], extra={
                     "source": {**src, "downloaded": now_iso(), "authorized_by_user": bool(authorized and src["license"] == "protegido")}},
                     as_audio=type_ == "audio")
-                return {"asset_id": a["id"], "name": a["name"], "kind": a["kind"], "duration": a["duration"], "license": src["license"],
-                        "license_label": LABELS[src["license"]], "channel": src["channel"], "url": url, "credit": credit(src)}
+                out = {"asset_id": a["id"], "name": a["name"], "kind": a["kind"], "duration": a["duration"], "license": src["license"],
+                       "license_label": LABELS[src["license"]], "channel": src["channel"], "url": url, "credit": credit(src)}
+                if r.get("captions") and a.get("has_audio"):
+                    c = r["captions"]
+                    self.ctx.transcripts.store_captions(a, c["segments"], c["language"], c["automatic"])
+                    out["speech"] = (f"Falas prontas ({len(c['segments'])} trechos, {'automáticas do YouTube' if c['automatic'] else 'escritas pelo autor'}, "
+                                     f"idioma {c['language']}). Leia com watch_media.")
+                return out
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         return self.ctx.jobs.submit("download_youtube", f"Baixando {'o som' if type_ == 'audio' else 'o vídeo'} do YouTube", run, category="audio" if type_ == "audio" else "sistema",

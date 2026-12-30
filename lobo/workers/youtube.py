@@ -260,6 +260,47 @@ def _mux(v: Path, a: Path, dest: Path) -> None:
                 y = next(gb, None)
 
 
+def parse_json3(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Legendas do YouTube (formato json3) como segmentos de transcrição, com o tempo das palavras quando existe."""
+    ev = [e for e in data.get("events") or [] if e.get("segs") and "".join(s.get("utf8", "") for s in e["segs"]).strip()]
+    out: list[dict[str, Any]] = []
+    for n, e in enumerate(ev):
+        t = e.get("tStartMs", 0) / 1000
+        end = t + (e.get("dDurationMs") or 2000) / 1000
+        if n + 1 < len(ev):
+            end = min(end, max(t + 0.1, ev[n + 1].get("tStartMs", 0) / 1000))      # as automáticas ficam na tela por cima da próxima
+        ws = [[t + s.get("tOffsetMs", 0) / 1000, s["utf8"].strip()] for s in e["segs"] if s.get("utf8", "").strip()]
+        seg: dict[str, Any] = {"i": len(out), "start": round(t, 3), "end": round(end, 3),
+                               "text": " ".join("".join(s.get("utf8", "") for s in e["segs"]).split())}
+        if len(ws) > 1 and any(s.get("tOffsetMs") for s in e["segs"]):
+            w1 = [min(end, x[0]) for x in ws[1:]] + [end]
+            seg["words"] = [[round(a, 3), round(max(a + 0.02, min(b, a + 1.5)), 3), " " + w, 1.0] for (a, w), b in zip(ws, w1)]
+        out.append(seg)
+    return out
+
+
+def _captions(y: Any, info: dict[str, Any]) -> dict[str, Any] | None:
+    """Legendas no idioma original do vídeo: as do autor, se houver; senão, as automáticas."""
+    subs = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
+    autos = info.get("automatic_captions") or {}
+    lang = (info.get("language") or "").split("-")[0]
+    orig = next((k for k in autos if k.endswith("-orig")), None)
+    lang = lang or (orig or "").split("-")[0]
+    pick = next((k for k in subs if lang and k.split("-")[0] == lang), None)
+    src, auto = (subs.get(pick), False) if pick else (autos.get(orig or lang), True)
+    if not src and len(subs) == 1:
+        pick, src, auto = next(iter(subs)), next(iter(subs.values())), False
+    u = next((f["url"] for f in src or [] if f.get("ext") == "json3"), None)
+    if not u:
+        return None
+    try:
+        segs = parse_json3(json.loads(y.urlopen(u).read().decode("utf-8")))
+    except Exception as e:                       # sem legendas não é motivo para perder o download
+        print("legendas:", e, file=sys.stderr)
+        return None
+    return {"language": (pick or orig or lang).split("-")[0], "automatic": auto, "segments": segs} if segs else None
+
+
 def download(job: dict[str, Any]) -> dict[str, Any]:
     url, audio = video_url(job["url"]), job["type"] == "audio"
     tmp = Path(job["temp_dir"])
@@ -301,7 +342,9 @@ def download(job: dict[str, Any]) -> dict[str, Any]:
         free = shutil.disk_usage(tmp).free
         if size and size * 2.2 > free:
             raise ValueError(f"Falta espaço em disco: o arquivo tem cerca de {size / 1048576:.0f} MB.")
+        keep = {k: info.get(k) for k in ("subtitles", "automatic_captions", "language")}
         y.process_ie_result(info, download=True)                 # reaproveita a consulta: um pedido só ao YouTube
+        cap = None if audio else _captions(y, keep)
     files = [Path(p) for p in got.values() if Path(p).exists()]
     if not files:
         raise RuntimeError("O download não gerou nenhum arquivo.")
@@ -320,7 +363,7 @@ def download(job: dict[str, Any]) -> dict[str, Any]:
         _mux(v, a, out)
     else:
         out = v
-    return {"file": str(out), "source": meta}
+    return {"file": str(out), "source": meta, "captions": cap}
 
 
 def main(job_file: str) -> int:

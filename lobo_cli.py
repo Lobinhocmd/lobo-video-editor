@@ -21,6 +21,8 @@ def main() -> int:
             from lobo.workers.transcribe import main as run
         elif cmd == "youtube":
             from lobo.workers.youtube import main as run
+        elif cmd == "cutout":
+            from lobo.workers.cutout import main as run
         else:
             print("Uso: lobo-cli mcp-bridge | export <arquivo> | transcribe <arquivo> | encoders <arquivo>")
             return 2

@@ -571,6 +571,42 @@ class Editor:
         self._label = f"Adicionar {a['name']} em {tr['id']}"
         return self.summary(c, tr)
 
+    @operation("Trocar a mídia do elemento")
+    def replace_media(self, clip_id: str, asset_id: str) -> dict[str, Any]:
+        """Troca a imagem de um elemento mantendo posição, animações e efeitos."""
+        tr, c = self._editable(clip_id)
+        a = self.asset(asset_id)
+        if c["kind"] != "image" or a["kind"] != "image":
+            raise EditorError("Só dá para trocar uma imagem por outra imagem.")
+        c["asset_id"], c["name"] = a["id"], a["name"]
+        return self.summary(c, tr)
+
+    @operation("Adicionar trechos")
+    def add_media_parts(self, asset_id: str, parts: list[dict[str, Any]], start: float | None = None, track_id: str | None = None,
+                        gap: float = 0.0, fit: str | None = None, muted: bool = False, on_overlap: str | None = None) -> list[dict[str, Any]]:
+        """Coloca vários trechos da mesma mídia em sequência. Tudo ou nada."""
+        a = self.asset(asset_id)
+        if a["kind"] == "image":
+            raise EditorError("Trechos valem para vídeos e áudios.")
+        if not parts:
+            raise EditorError("Informe ao menos um trecho.")
+        out: list[dict[str, Any]] = []
+        for n, p in enumerate(parts):
+            try:
+                r = self.add_media_clip(a["id"], start, track_id, p["start"], p["end"], on_overlap=on_overlap, fit=fit)
+            except EditorError as e:
+                raise EditorError(f"Trecho {n + 1}: {e}") from e
+            track_id = r["track_id"]
+            if p.get("speed") and p["speed"] != 1:
+                self.set_speed(r["clip_id"], p["speed"])
+            if muted or p.get("name"):
+                self.set_properties(r["clip_id"], muted=True if muted else None, name=p.get("name") or None)
+            tr, c = self.clip(r["clip_id"])
+            out.append({**self.summary(c, tr), "source": [round(p["start"], 3), round(p["end"], 3)]})
+            start = c["start"] + c["duration"] + gap
+        self._label = f"Adicionar {len(out)} trechos de {a['name']}"
+        return out
+
     def _top_busy(self, start: float, dur: float) -> str | None:
         """Faixa de vídeo mais à frente que já tem conteúdo no intervalo (para o novo elemento ficar por cima)."""
         for t in self.require()["tracks"]:
