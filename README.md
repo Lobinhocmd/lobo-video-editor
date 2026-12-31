@@ -5,7 +5,7 @@ Editor de vídeo não linear para Windows com servidor MCP local: você e a IA e
 ![Janela do editor com um projeto só de áudio e texto](docs/imagens/editor.png)
 
 - **Edição completa:** timeline com várias faixas, cortes, transições, efeitos, keyframes, textos animados e mixagem.
-- **99 ferramentas para a IA:** o que dá para fazer na janela, o Claude (ou outro cliente MCP) também faz, e você vê acontecer.
+- **108 ferramentas para a IA:** o que dá para fazer na janela, o Claude (ou outro cliente MCP) também faz, e você vê acontecer.
 - **Legendas:** transcrição no próprio PC com Whisper, correção e estilos prontos.
 - **Vídeo pronto vira edição:** a IA assiste a um vídeo por partes (quadros e falas com os minutos), escolhe os trechos e monta.
 - **Tirar o fundo** de imagens ou do quadro de um vídeo, no próprio PC.
@@ -54,6 +54,22 @@ Vale para um vídeo do YouTube ou um que já está no computador. Peça à IA, p
 - `list_media_files` para achar vídeos em Downloads, Vídeos, Área de Trabalho e outros projetos;
 - `watch_media` para ver quadros e ler as falas do vídeo inteiro ou de um trecho. As falas vêm das legendas do YouTube, quando existem, ou do reconhecimento local, que ouve só o trecho pedido. `moments` aponta impactos e trocas de cena;
 - `add_video_parts` para colocar vários trechos em sequência de uma vez.
+
+### Cortar no ritmo da música
+
+O botão **Batidas**, acima da timeline, acha as pancadas da música: o som é separado em grave, médio e agudo, e o volume é medido a cada 10 ms. Na timeline, as batidas principais viram linhas; cada corte ganha uma bolinha verde, se caiu na batida, ou um selo com o atraso (+) ou adiantamento (−) em milésimos. **Encaixar os cortes nas batidas** corrige os que ficaram a até 0,25 s, sem mexer no resto. As ferramentas da IA são `detect_beats` e `check_beat_sync`.
+
+**Batidas → Fazer a imagem reagir** faz vídeos, imagens e textos pulsarem, pularem, tremerem, balançarem, esticarem, distorcerem, incharem ou darem glitch e clarão a cada batida. Vale para o que estiver selecionado ou, sem seleção, para toda a faixa principal; força, duração, faixa do som e “a cada quantas batidas” ficam no painel à direita. O efeito acompanha a música se ela mudar de lugar. A IA usa `add_beat_effect`, que também aceita só uma parte da música.
+
+Para conferir de ouvido, escolha 0,5x, 0,25x ou 0,1x ao lado dos botões de reprodução. O som fica mais grave, mas cada pancada continua junto da imagem. Isso não altera o projeto nem a exportação.
+
+### Partes para você verificar
+
+Quando a IA fica em dúvida sobre gosto, som ou movimento, ela marca o trecho com `request_review`. A parte aparece colorida na timeline e, acima dela, uma barra com o recado: **Ver esta parte** toca só aquele pedaço, **Está bom** aprova e **Pedir mudança** abre um campo para você escrever. A IA lê as respostas com `get_reviews`; avise na conversa quando terminar.
+
+### Comandos diretos do FFmpeg
+
+Para o que o editor ainda não faz, a IA pode usar o `ffmpeg` e o `ffprobe` (`run_ffmpeg` e `run_ffprobe`). Vem desligado: só você liga, em **Projeto → Configurações → Deixar a IA usar comandos do FFmpeg**. O editor usa o FFmpeg instalado no PC ou baixa um (cerca de 90 MB, de [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)). Cada comando aparece no painel de Atividades. Endereços de rede, captura de tela, câmera ou microfone, scripts e gravação fora da pasta do projeto ou da pasta de vídeos exportados são recusados, e nenhum arquivo é substituído.
 
 ### Tirar o fundo
 

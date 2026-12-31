@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QMa
                                QAbstractSpinBox, QComboBox, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME
+from ..core.catalog import BEAT_EFFECTS
 from ..core.model import doc_duration
 from . import theme
 from .common import Debounce, QtBus, Slider, button, flat, label
@@ -22,6 +23,7 @@ from .library import Library
 from .logs import LogPanel
 from .preview import Preview
 from .properties import Properties
+from .review import ReviewBar
 from .timeline import Timeline
 
 
@@ -60,6 +62,9 @@ class MainWindow(QMainWindow):
         tv = QVBoxLayout(tl)
         tv.setContentsMargins(1, 3, 1, 1)
         tv.setSpacing(2)
+        self.reviews = ReviewBar(ctx, self.timeline)
+        self.reviews.message.connect(self.toast)
+        tv.addWidget(self.reviews)
         tv.addLayout(self._tlbar())
         tv.addWidget(self.timeline, 1)
         self.edit = QSplitter(Qt.Orientation.Vertical)
@@ -176,6 +181,28 @@ class MainWindow(QMainWindow):
         m.addAction("Faixa de áudio", lambda: self.ctx.editor.add_track("audio"))
         b.setMenu(m)
         h.addWidget(b)
+        b = QToolButton()
+        b.setObjectName("flat")
+        b.setText("Batidas")
+        b.setIcon(theme.icon("beat", size=16))
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        b.setToolTip("Achar as batidas da música e conferir se os cortes caem nelas")
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(b)
+        m.addAction("Detectar batidas da música", self._find_beats)
+        m.addAction("Encaixar os cortes nas batidas", self._snap_beats)
+        fx = m.addMenu("Fazer a imagem reagir")
+        fx.setToolTipsVisible(True)
+        for k, e in BEAT_EFFECTS.items():
+            fx.addAction(e["label"], lambda k=k: self._beat_effect(k))
+        m.addAction("Tirar os efeitos de batida", self._no_beat_effects)
+        m.addSeparator()
+        show = m.addAction("Mostrar batidas na timeline")
+        show.setCheckable(True)
+        show.toggled.connect(lambda on: (setattr(t, "show_beats", on), t.viewport().update()))
+        m.aboutToShow.connect(lambda: show.setChecked(t.show_beats))
+        b.setMenu(m)
+        h.addWidget(b)
         h.addStretch(1)
         sn = flat("magnet", "Encaixe automático nas bordas (segure Alt para ignorar)", lambda on: setattr(t, "snap", on), True, 16)
         sn.setChecked(True)
@@ -229,6 +256,7 @@ class MainWindow(QMainWindow):
         b.selection.connect(lambda _s: (self.timeline.viewport().update(), self.props.refresh(), self.preview.canvas.update()))
         b.position.connect(self._position)
         b.playing.connect(self.preview.set_playing)
+        b.rate.connect(self.preview.show_rate)
         b.frame.connect(lambda img, _t: self.preview.canvas.set_frame(img))
         b.media.connect(self._media)
         b.job.connect(self._job)
@@ -246,6 +274,41 @@ class MainWindow(QMainWindow):
         self._reload_caps = Debounce(120, self.library.reload_captions, self)
         self.library.group.idClicked.connect(lambda i: i == 4 and self.library.reload_captions())
         self._props_later = Debounce(80, self.props.update_values, self)
+
+    def _find_beats(self) -> None:
+        if not self.timeline.music():
+            self.toast("Coloque uma música na timeline primeiro.", "warning")
+            return
+        self.timeline.find_beats()
+
+    def _beat_effect(self, kind: str) -> None:
+        """Vale para os elementos selecionados ou, sem seleção, para os vídeos e imagens da faixa principal."""
+        doc = self.ctx.editor.doc
+        ids = [c["id"] for tr in (doc or {}).get("tracks", []) for c in tr["clips"] if c["id"] in self.ctx.selection and c["kind"] != "audio"]
+        try:
+            r = self.ctx.editor.add_beat_effects([{"type": kind}], ids or None)
+        except (ValueError, AttributeError) as e:
+            self.toast(str(e) if isinstance(e, ValueError) else "Abra um projeto primeiro.", "warning")
+            return
+        self.toast(f"{BEAT_EFFECTS[kind]['label']} no ritmo em {len(r['applied'])} elemento(s). A força fica no painel à direita.", "info")
+
+    def _no_beat_effects(self) -> None:
+        doc = self.ctx.editor.doc
+        ids = [c["id"] for tr in (doc or {}).get("tracks", []) for c in tr["clips"] if c["id"] in self.ctx.selection and c["kind"] != "audio"]
+        try:
+            self.toast(f"{self.ctx.editor.remove_beat_effects(ids or None)['removed']} efeito(s) de batida removido(s).", "info")
+        except (ValueError, AttributeError) as e:
+            self.toast(str(e) if isinstance(e, ValueError) else "Abra um projeto primeiro.", "warning")
+
+    def _snap_beats(self) -> None:
+        try:
+            r = self.ctx.editor.snap_cuts()
+        except (ValueError, AttributeError) as e:
+            self.toast(str(e) if isinstance(e, ValueError) else "Abra um projeto primeiro.", "warning")
+            return
+        n, k = len(r["moved"]), len(r["skipped"])
+        self.toast((f"{n} corte(s) encaixado(s) nas batidas." if n else "Nenhum corte precisou mudar.") +
+                   (f" {k} ficaram como estavam, por estarem longe de uma batida." if k else ""), "info")
 
     def _shortcuts(self) -> None:
         t, p = self.timeline, self.ctx.player
@@ -293,6 +356,8 @@ class MainWindow(QMainWindow):
     def _doc_changed(self) -> None:
         ed = self.ctx.editor
         self.timeline.reload()
+        self.timeline._beats_for_effects()
+        self.reviews.refresh()
         self.props.refresh()
         self.preview.canvas.update()
         self.preview.show_time(self.ctx.player.clock())

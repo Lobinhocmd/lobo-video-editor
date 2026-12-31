@@ -13,6 +13,7 @@ from .core.model import doc_duration
 from .media.audio_store import SR
 from .render import mixer
 from .render.compositor import Compositor
+from .render.heads import HeadCache, clamp_source, video_clips, visible_span
 
 BLOCK = 1024
 
@@ -189,11 +190,15 @@ class Player:
         self.position_changed = Signal()      # (tempo)
         self.state_changed = Signal()         # (tocando)
         self.playing = False
+        self.until: float | None = None       # para sozinho aqui (ver só uma parte)
         self.pos = 0.0
         self.size = (960, 540)
         self.quality = ctx.settings.get("preview_quality", "auto")
         self.comp: Compositor | None = None
+        self.heads: HeadCache | None = None
         self.audio = AudioOut()
+        self.rate_changed = Signal()          # (velocidade)
+        self.rate = 1.0
         self.dropped = self.shown = 0
         self._auto = 1.0
         self._cv = threading.Condition()
@@ -203,17 +208,25 @@ class Player:
         self._gen = 0
         self._has_audio = False
         ctx.projects.opened.connect(self._on_open)
-        ctx.editor.changed.connect(lambda _k: self.refresh())
+        ctx.editor.changed.connect(lambda _k: self._on_edit())
         threading.Thread(target=self._loop, daemon=True, name="preview").start()
 
     def _on_open(self, folder: Any) -> None:
         self.pause()
         old, self.comp = self.comp, (Compositor(folder, readers=5, threads=4) if folder else None)
+        if self.heads:
+            self.heads.close()
+        self.heads = HeadCache(folder, self.ctx.media.path) if folder else None
         if old:
             with old.lock:
                 old.close()
         self.pos = 0.0
         self.position_changed.emit(0.0)
+        self._on_edit()
+
+    def _on_edit(self) -> None:
+        if self.heads:
+            self.heads.update(self.ctx.editor.doc, self.clock)
         self.refresh()
 
     def set_size(self, w: int, h: int) -> None:
@@ -234,11 +247,25 @@ class Player:
     def set_volume(self, g: float) -> None:
         self.audio.gain = max(0.0, min(1.0, g))
 
+    def set_rate(self, r: float) -> None:
+        """Velocidade de escuta: não muda o projeto nem a exportação."""
+        r = max(0.1, min(2.0, float(r)))
+        if abs(r - self.rate) < 1e-6:
+            return
+        was = self.playing
+        if was:
+            self._halt()
+        self.rate = r
+        if was:
+            self._begin()
+        self.rate_changed.emit(r)
+
     # ------------------------------------------------------------ transporte
     def seek(self, t: float) -> None:
         doc = self.ctx.editor.doc
         t = max(0.0, min(float(t), doc_duration(doc) if doc else 0.0)) if doc else 0.0
         was = self.playing
+        self.until = None
         if was:
             self._halt()
         self.pos = t
@@ -256,7 +283,15 @@ class Player:
         self._begin()
         self.state_changed.emit(True)
 
+    def play_range(self, a: float, b: float) -> None:
+        """Toca só de a até b e para."""
+        self.pause()
+        self.seek(a)
+        self.until = b
+        self.play()
+
     def pause(self) -> None:
+        self.until = None
         if not self.playing:
             return
         self._halt()
@@ -275,6 +310,9 @@ class Player:
         self._has_audio = self._start_audio()
         self._w0 = time.perf_counter()
         self.playing = True
+        if self.comp and self.heads:
+            self.comp.pool.active = self._near(self._t0)
+            threading.Thread(target=self._scout, args=(self._gen, self.comp, self.heads), daemon=True, name="proximo-corte").start()
         threading.Thread(target=self._feeder, args=(self._gen,), daemon=True, name="mixer").start()
         with self._cv:
             self._cv.notify_all()
@@ -296,19 +334,73 @@ class Player:
         if not self.playing:
             return self.pos
         if self._has_audio:
-            return self._t0 + self.audio.position()
-        return self._t0 + time.perf_counter() - self._w0
+            return self._t0 + self.audio.position() * self.rate
+        return self._t0 + (time.perf_counter() - self._w0) * self.rate
 
     def _feed_some(self, gen: int, blocks: int) -> None:
         doc, store = self.ctx.editor.doc, self.ctx.media.store
         if not doc or not store:
             return
         n = blocks * BLOCK
-        x = mixer.mix(doc, store, int(round(self._t0 * SR)) + self._fed, n)
+        start = int(round(self._t0 * SR))
+        if self.rate == 1.0:
+            x = mixer.mix(doc, store, start + self._fed, n)
+        else:
+            # como uma fita mais devagar: o tom muda, mas cada pancada fica exatamente no seu lugar da imagem
+            p = self._fed * self.rate
+            first = int(p)
+            y = mixer.mix(doc, store, start + first, int(np.ceil(n * self.rate)) + 3)
+            q = p - first + np.arange(n) * self.rate
+            i = q.astype(np.int64)
+            f = (q - i).astype(np.float32)[:, None]
+            x = (y[i] * (1 - f) + y[i + 1] * f).astype(np.float32)
         self._fed += n
         if gen == self._gen:
             with self.audio.lock:
                 self.audio.q.extend(x[i:i + BLOCK] for i in range(0, n, BLOCK))
+
+    def _near(self, now: float, ahead: float = 3.0) -> set[str]:
+        doc = self.ctx.editor.doc
+        out = set()
+        for c in video_clips(doc) if doc else ():
+            a, b = visible_span(doc, c)
+            if a < now + ahead and b > now - 0.3:
+                out.add(c["id"])
+        return out
+
+    def _scout(self, gen: int, comp: Compositor, heads: HeadCache) -> None:
+        """Enquanto toca, deixa cada próximo trecho pronto antes de ele aparecer."""
+        done: set[tuple[str, bool]] = set()
+        while gen == self._gen and not self._quit:
+            doc, now = self.ctx.editor.doc, self.clock()
+            if not doc:
+                return
+            comp.pool.active = self._near(now)
+            for c in sorted(video_clips(doc), key=lambda c: c["start"]):
+                a, b = visible_span(doc, c)
+                p = heads.ready(c["id"])
+                k = (c["id"], bool(p))
+                asset = doc["assets"].get(c["asset_id"] or "")
+                if k in done or not asset or a > now + 2.5 * max(1.0, self.rate) or c["reverse"]:
+                    continue
+                done.add(k)
+                if p:
+                    heads.load(p.key)
+                    if p.whole:
+                        continue
+                    a = (p.g0 + p.n) / p.fps                  # os primeiros quadros já estão guardados
+                if a < now + 0.05 or b < now:
+                    continue                                   # já está na tela: quem desenha cuida
+                try:
+                    st = clamp_source(c, asset, a - c["start"]) - 2 / max(1.0, asset.get("fps") or 30)
+                    comp.pool.get(c["id"], self.ctx.media.path(asset)).prepare(st)
+                except Exception as e:
+                    print("próximo corte:", e)
+                break                                          # reavalia o relógio antes do seguinte
+            else:
+                time.sleep(0.05)
+        if gen == self._gen or not self.playing:
+            comp.pool.active = None
 
     def _feeder(self, gen: int) -> None:
         while gen == self._gen and not self._quit:
@@ -350,19 +442,22 @@ class Player:
             fps = doc["settings"]["fps"]
             t = self.clock()
             end = doc_duration(doc)
-            if self.playing and t >= end:
-                self.pos = end
+            stop = min(end, self.until) if self.until is not None else end
+            if self.playing and t >= stop:
+                self.pos, self.until = stop, None
                 self.playing = False
                 self._gen += 1
                 self.audio.stop()
                 self.state_changed.emit(False)
-                t = end
+                t = stop
+                self.position_changed.emit(t)
             ft = round(t * fps) / fps if not self.playing else int(t * fps + 1e-6) / fps
             if t >= end and end > 0:
                 ft = max(0.0, end - 0.5 / fps)                # no fim, mostra o último quadro
             t0 = time.perf_counter()
             try:
                 comp.store = self.ctx.media.store
+                comp.heads = self.heads if self.playing else None
                 img = comp.render(doc, ft + 1e-6, *self.render_size())
             except Exception as e:
                 print("preview:", e)
@@ -377,18 +472,20 @@ class Player:
                     self.position_changed.emit(t)
                 cost = time.perf_counter() - t0
                 # qualidade automática: reduz quando não acompanha, volta quando sobra tempo
-                if cost > 1.15 / fps:
-                    self.dropped += int(cost * fps)
+                if cost > 1.15 / (fps * self.rate):
+                    self.dropped += int(cost * fps * self.rate)
                     self._auto = max(0.35, self._auto * 0.92)
-                elif cost < 0.5 / fps:
+                elif cost < 0.5 / (fps * self.rate):
                     self._auto = min(1.0, self._auto * 1.01)
                 nxt = (int(t * fps + 1e-6) + 1) / fps
-                wait = nxt - self.clock()
+                wait = (nxt - self.clock()) / self.rate
                 if wait > 0:
                     time.sleep(min(wait, 0.1))
 
     def shutdown(self) -> None:
         self._quit = True
+        if self.heads:
+            self.heads.close()
         self.playing = False
         self._gen += 1
         self.audio.stop()

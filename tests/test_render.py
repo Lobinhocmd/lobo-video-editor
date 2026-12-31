@@ -76,12 +76,12 @@ def test_transicoes_comecam_em_a_e_terminam_em_b(ctx, media, comp):
 
 
 def test_todos_os_efeitos_de_video(ctx, media, comp):
-    from lobo.core.catalog import VIDEO_EFFECTS
+    from lobo.core.catalog import BEAT_EFFECTS, VIDEO_EFFECTS
     ed = ctx.editor
     v = ed.add_media_clip(imp(ctx, media["video"]), 0)["clip_id"]
     t = ed.add_text("Transparência", 0, 4, style={"color": "#c86432"})["clip_id"]
     base = px(comp, ctx, 1.4)
-    for k in VIDEO_EFFECTS:
+    for k in VIDEO_EFFECTS.keys() - BEAT_EFFECTS.keys():          # os de batida precisam de música: test_ritmo.py
         for c in (v, t):
             f = ed.add_effect(c, k)["effect_id"]
             im = px(comp, ctx, 1.4)

@@ -21,8 +21,9 @@ from ..core.model import VISUAL_KINDS, backdrop_active, base_size
 from ..core.projects import resolve
 from ..media.decoder import ReaderPool
 from ..media.probe import read_image
-from . import effects
+from . import beatfx, effects
 from .backdrop import Backdrop
+from .heads import clamp_source
 from .textdraw import FMT, TextRenderer, array_qimage, qimage_array
 
 _CM = QPainter.CompositionMode
@@ -119,6 +120,7 @@ class Compositor:
         self.lock = threading.Lock()
         self.store: Any = None                 # sons decodificados, para as barras do fundo animado
         self.backdrop = Backdrop()
+        self.heads: Any = None                 # só durante a reprodução: começos de trecho já decodificados (heads.py)
 
     def close(self) -> None:
         self.pool.close()
@@ -148,7 +150,7 @@ class Compositor:
         return img
 
     def _layer(self, doc: dict, c: dict, t: float, s: float, mods: Mods, pw: int, ph: int,
-               ) -> tuple[QImage, float, float] | None:
+               beats: dict | None = None) -> tuple[QImage, float, float] | None:
         """(imagem, largura, altura) do conteúdo antes de escala/rotação/posição."""
         zoom = max(0.01, _max_of(c, "scale") * max(_max_of(c, "scale_x"), _max_of(c, "scale_y")))
         zoom *= 1.1 if mods.scale > 1 else 1.0
@@ -173,9 +175,9 @@ class Compositor:
                 if kind == "image":
                     arr = self._image(path, iw, ih)
                 else:
-                    st = source_time(c, t)
-                    st = min(max(0.0, st), max(0.0, (a.get("duration") or 0) - 0.5 / max(1, a.get("fps") or 30)))
-                    arr = self.pool.get(c["id"], path).get(st, iw, ih)
+                    arr = self.heads.get(c, t, iw, ih) if self.heads else None
+                    if arr is None:
+                        arr = self.pool.get(c["id"], path).get(clamp_source(c, a, t), iw, ih)
             except Exception as e:
                 if path not in self._bad:
                     self._bad.add(path)
@@ -183,10 +185,10 @@ class Compositor:
                 arr = None
             if arr is None:
                 return self._missing(w, h, s, f"Não encontrei: {a['name']}")
-            arr = effects.apply(arr, c, t, arr.shape[1] / w, int(t * 1000) & 0xFFFF)
+            arr = effects.apply(arr, c, t, arr.shape[1] / w, int(t * 1000) & 0xFFFF, beats)
             return array_qimage(arr), w, h
         if c["effects"]:
-            arr = effects.apply(qimage_array(img).copy(), c, t, img.width() / w, int(t * 1000) & 0xFFFF)
+            arr = effects.apply(qimage_array(img).copy(), c, t, img.width() / w, int(t * 1000) & 0xFFFF, beats)
             img = array_qimage(arr)
         return img, w, h
 
@@ -220,7 +222,8 @@ class Compositor:
         sx, sy = sc * value_at(c, "scale_x", t, 1.0), sc * value_at(c, "scale_y", t, 1.0)
         if op <= 0.001 or abs(sx) < 1e-4 or abs(sy) < 1e-4 or m.reveal <= 0:
             return
-        got = self._layer(doc, c, t, s, m, pw, ph)
+        beats = beatfx.states(doc, c, t) if c["effects"] else {}
+        got = self._layer(doc, c, t, s, m, pw, ph, beats)
         if not got:
             return
         img, w, h = got
@@ -235,7 +238,15 @@ class Compositor:
         if blend:
             p.setCompositionMode(BLEND.get(c.get("blend", "normal"), _CM.CompositionMode_SourceOver))
         rot = value_at(c, "rotation", t) + m.rotation
-        cx, cy = (value_at(c, "x", t) + m.dx) * s, (value_at(c, "y", t) + m.dy) * s
+        x, y = value_at(c, "x", t) + m.dx, value_at(c, "y", t) + m.dy
+        mv = beatfx.move(c, beats, pw, ph) if beats else None
+        if mv:
+            if rot == 0 and cl + cr + ct + cb == 0:
+                k = beatfx.cover(mv, x, y, abs(w * sx) / 2, abs(h * sy) / 2, pw, ph)
+                mv.sx *= k
+                mv.sy *= k
+            x, y, rot, sx, sy = x + mv.dx, y + mv.dy, rot + mv.rot, sx * mv.sx, sy * mv.sy
+        cx, cy = x * s, y * s
         if rot == 0 and sx > 0 and sy > 0:
             r = QRectF(cx + dst.x() * sx, cy + dst.y() * sy, dst.width() * sx, dst.height() * sy)
             if abs(r.width() - src.width()) < 1.01 and abs(r.height() - src.height()) < 1.01 and \

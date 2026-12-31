@@ -64,6 +64,24 @@ class VideoReader:
                 return
             back = back * 2 + 2.0           # o índice caiu depois do ponto pedido: volta mais
 
+    def _hurry(self, t: float) -> None:
+        """Do ponto de entrada até perto do alvo, pula os quadros de que nenhum outro depende."""
+        stop = t - max(0.45, 12 / max(1.0, self.fps))
+        if self.nxt is None or self._t(self.nxt) >= stop:
+            return
+        ctx = self.s.codec_context
+        try:
+            ctx.skip_frame = "NONREF"
+            while self.nxt is not None and self._t(self.nxt) < stop:
+                self.cur, self.nxt = self.nxt, self._next()
+        finally:
+            ctx.skip_frame = "DEFAULT"
+
+    def prepare(self, t: float) -> None:
+        """Deixa o decodificador pronto para começar em t."""
+        with self.lock:
+            self.frame_at(t)
+
     def frame_at(self, t: float) -> Any:
         t = max(0.0, t)
         half = 0.25 / max(1.0, self.fps)       # tolerância a arredondamento de timestamps
@@ -71,6 +89,7 @@ class VideoReader:
         if self.it is None or (ct is not None and t < ct - half) or \
                 (self.nxt is not None and t > self._t(self.nxt) + 1.5) or (self.eof and self.cur is None):
             self._seek(t)
+            self._hurry(t)
         while self.nxt is not None and self._t(self.nxt) <= t + half:
             self.cur, self.nxt = self.nxt, self._next()
         return self.cur if self.cur is not None else self.nxt
@@ -112,6 +131,7 @@ class ReaderPool:
 
     def __init__(self, limit: int = 5, threads: int = 4) -> None:
         self.limit, self.threads = limit, threads
+        self.active: set[str] | None = None        # durante a reprodução: clipes em uso ou prestes a entrar
         self._d: OrderedDict[tuple[str, str], VideoReader] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -122,12 +142,18 @@ class ReaderPool:
             if r:
                 self._d.move_to_end(k)
                 return r
+            if self.active is not None:            # reaproveita o decodificador de um trecho que já passou
+                old_k = next((x for x in self._d if x[1] == path and x[0] not in self.active), None)
+                if old_k:
+                    r = self._d[k] = self._d.pop(old_k)
+                    return r
         r = VideoReader(path, self.threads)
         with self._lock:
             self._d[k] = r
             old = []
             while len(self._d) > self.limit:
-                old.append(self._d.popitem(last=False)[1])
+                x = next((x for x in self._d if self.active and x[0] not in self.active and x != k), next(iter(self._d)))
+                old.append(self._d.pop(x))
         for o in old:
             o.close()
         return r

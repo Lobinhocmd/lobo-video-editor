@@ -83,6 +83,7 @@ QSplitter::handle:hover {{ background: {ACCENT_LO}; }}
 
 # Ícones em traço, grade 24x24
 _P = {
+    "beat": '<path d="M3 12h3l2-7 4 14 3-10 2 3h4"/>',
     "more": '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.4"/>',
     "play": '<path d="M7 4.5v15l12-7.5z" fill="C"/>', "pause": '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="C" stroke="none"/>',
     "start": '<path d="M6 5v14M19 5.5v13L9 12z" />', "end": '<path d="M18 5v14M5 5.5v13L15 12z"/>',

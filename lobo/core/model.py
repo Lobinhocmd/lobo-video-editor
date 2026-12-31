@@ -190,7 +190,7 @@ def new_document(name: str, width: int = 1920, height: int = 1080, fps: float = 
         # Ordem de cima para baixo: a primeira faixa de vídeo fica NA FRENTE das demais.
         "tracks": [new_track("V2", "video"), new_track("V1", "video"), new_track("A1", "audio"),
                    new_track("A2", "audio")],
-        "transitions": [], "markers": [], "transcriptions": [],
+        "transitions": [], "markers": [], "reviews": [], "transcriptions": [],
         "export": {}, "exports": [],
     }
 

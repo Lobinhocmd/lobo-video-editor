@@ -11,17 +11,23 @@ from PySide6.QtWidgets import QAbstractScrollArea, QInputDialog, QMenu, QToolTip
 
 from ..core.anim import source_times
 from ..core.model import TRANSITIONS, doc_duration, fmt_time
+from ..core.catalog import BEAT_EFFECTS
+from ..core.sync import beat_clips, check, clip_hits, music, timeline_beats
 from . import theme
 
 MIME = "application/x-lobo-item"
 HEAD = 148          # largura do cabeçalho das faixas
 RULER = 27
+REVIEW, REVIEW_CHANGE = "#a78bfa", "#f0a06a"
 H_VIDEO, H_AUDIO, GAP = 54, 46, 2
 EDGE = 7
+
+BEAT = {"grave": "#ffb03a", "medio": "#7fd4ff", "agudo": "#ff7ad9"}      # cor de cada faixa de som
 
 
 class Timeline(QAbstractScrollArea):
     message = Signal(str, str)              # (texto, tipo)
+    review_clicked = Signal(str)
     zoom_changed = Signal(float)
 
     def __init__(self, ctx: Any) -> None:
@@ -42,6 +48,10 @@ class Timeline(QAbstractScrollArea):
         self.clipboard: list[str] = []
         self.drop: dict[str, Any] | None = None
         self.snap_line: float | None = None
+        self.show_beats = True
+        self.review = ""                                              # parte aberta na barra de verificação
+        self._asked: set[str] = set()                                 # músicas que já mandamos detectar
+        self._beats: tuple[Any, list, list] = (None, [], [])          # (projeto, batidas principais, conferência dos cortes)
         self.horizontalScrollBar().valueChanged.connect(lambda _v: self.viewport().update())
         self.verticalScrollBar().valueChanged.connect(lambda _v: self.viewport().update())
         self._auto = QTimer(self)
@@ -131,6 +141,96 @@ class Timeline(QAbstractScrollArea):
             return
         self.viewport().update()
 
+    # ------------------------------------------------------------ batidas
+    def beats(self) -> tuple[list, list]:
+        doc = self.doc
+        if not doc or not self.show_beats:
+            return [], []
+        if self._beats[0] is not doc:
+            self._beats = (doc, timeline_beats(doc), check(doc))
+        return self._beats[1], self._beats[2]
+
+    def _beat_ticks(self, p: QPainter, c: dict, a: dict, r: QRectF) -> None:
+        """Riscos das pancadas sobre o som: a altura mostra a força; as principais vão de ponta a ponta."""
+        W, small = self.viewport().width(), self.pps < 45
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        for t, band, force, main in clip_hits(c, a):
+            x = r.x() + (t - c["start"]) * self.pps
+            if x < HEAD - 2 or x > W or (small and not main):
+                continue
+            col = QColor(BEAT[band])
+            if main:
+                p.setPen(QPen(col, 2 if self.pps > 60 else 1))
+                p.drawLine(QPointF(x, r.y()), QPointF(x, r.bottom()))
+            else:
+                col.setAlpha(170)
+                p.setPen(QPen(col, 1))
+                p.drawLine(QPointF(x, r.bottom() - r.height() * (0.15 + 0.35 * force / 100)), QPointF(x, r.bottom()))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    def _beat_overlay(self, p: QPainter, rows: list, W: int, H: int) -> None:
+        """Linhas das batidas principais por cima das faixas e, em cada corte, se ele caiu na batida."""
+        main, cuts_ = self.beats()
+        if not main:
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        xs = [self.x(h[0]) for h in main]
+        if len(xs) < 2 or (xs[-1] - xs[0]) / max(1, len(xs) - 1) > 9:
+            p.setPen(QPen(QColor(255, 255, 255, 46), 1))
+            p.drawLines([QLineF(x, RULER, x, H) for x in xs if HEAD <= x <= W])
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        f = QFont(p.font())
+        f.setPixelSize(10)
+        f.setBold(True)
+        p.setFont(f)
+        ys = {tr["id"]: (y, h) for tr, y, h in rows}
+        for c in cuts_:
+            x = self.x(c["time"])
+            if not HEAD - 30 <= x <= W + 30 or c["track_id"] not in ys:
+                continue
+            if c["ok"] is None:                              # a música não bate aqui: nada a cobrar deste corte
+                continue
+            y, h = ys[c["track_id"]]
+            if c["ok"]:
+                p.setPen(QPen(QColor("#10261c"), 1))
+                p.setBrush(QColor("#58d68d"))
+                p.drawEllipse(QPointF(x, y + h - 7), 4, 4)
+                continue
+            ms = round(c["offset"] * 1000)
+            tx = f"{ms:+d} ms"
+            w = p.fontMetrics().horizontalAdvance(tx) + 8
+            wide = self.pps > 40
+            box = QRectF(x - w / 2, y + h - 15, w, 13) if wide else QRectF(x - 4, y + h - 11, 8, 8)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#e4572e"))
+            p.drawRoundedRect(box, 4, 4)
+            if wide:
+                p.setPen(QColor("#ffffff"))
+                p.drawText(box, Qt.AlignmentFlag.AlignCenter, tx)
+
+    def music(self) -> dict | None:
+        """O som que dá o ritmo: o selecionado ou o áudio mais longo."""
+        return music(self.doc, self.ctx.selection)
+
+    def _beats_for_effects(self) -> None:
+        """Um efeito no ritmo foi aplicado e ninguém detectou as batidas ainda: detecta sozinho, uma vez por música."""
+        doc = self.doc
+        if not doc or not any(f["type"] in BEAT_EFFECTS for tr in doc["tracks"] for c in tr["clips"] for f in c["effects"]) or beat_clips(doc):
+            return
+        c = music(doc)
+        if c and c["asset_id"] not in self._asked:
+            self._asked.add(c["asset_id"])
+            self._do(lambda: self.ctx.media.detect_beats(c["asset_id"]))
+        elif not c and "" not in self._asked:
+            self._asked.add("")
+            self.message.emit("Este efeito segue a música: coloque uma na timeline.", "warning")
+
+    def find_beats(self) -> None:
+        c = self.music()
+        if c:
+            self.show_beats = True
+            self._do(lambda: self.ctx.media.detect_beats(c["asset_id"], client="Você", source="usuario"))
+
     # ------------------------------------------------------------ pintura
     def strip(self, aid: str) -> QPixmap | None:
         if aid not in self.pix:
@@ -186,6 +286,8 @@ class Timeline(QAbstractScrollArea):
                     p.setPen(QPen(QColor(theme.WARN), 2, Qt.PenStyle.DashLine))
                     p.setBrush(QColor(224, 176, 74, 50))
                     p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 5, 5)
+        self._review_area(p, doc, W, H)
+        self._beat_overlay(p, rows, W, H)
         if self.drop:
             r = QRectF(self.x(self.drop["t"]), self.drop["y"], max(6.0, self.drop["dur"] * self.pps), self.drop["h"])
             p.setPen(QPen(QColor(theme.ACCENT), 1.5, Qt.PenStyle.DashLine))
@@ -234,6 +336,7 @@ class Timeline(QAbstractScrollArea):
                 s = fmt_time(t, fps) if major < 1 else fmt_time(t)[:8]
                 p.drawText(QPointF(x + 4, 13), s[3:] if s.startswith("00:") else s)
             i += 1
+        self._review_tags(p, doc, W)
         for m in doc["markers"]:
             x = self.x(m["time"])
             p.setPen(Qt.PenStyle.NoPen)
@@ -245,6 +348,39 @@ class Timeline(QAbstractScrollArea):
         p.restore()
         p.setPen(QColor(theme.LINE))
         p.drawLine(0, RULER, W, RULER)
+
+    def _reviews(self) -> list[tuple[dict, float, float]]:
+        """Partes marcadas que ainda precisam de atenção, com as posições na tela."""
+        return [(r, self.x(r["start"]), max(self.x(r["start"]) + 6, self.x(r["end"]))) for r in self.doc.get("reviews", []) if r["status"] != "aprovado"]
+
+    def _review_area(self, p: QPainter, doc: dict, W: int, H: int) -> None:
+        for r, a, b in self._reviews():
+            if b < HEAD or a > W:
+                continue
+            on = r["id"] == self.review
+            c = QColor(REVIEW if r["status"] == "pendente" else REVIEW_CHANGE)
+            c.setAlpha(64 if on else 34)
+            p.fillRect(QRectF(a, RULER, b - a, H - RULER), c)
+            c.setAlpha(255 if on else 150)
+            p.setPen(QPen(c, 2 if on else 1))
+            p.drawLine(QPointF(a, RULER), QPointF(a, H))
+            p.drawLine(QPointF(b, RULER), QPointF(b, H))
+
+    def _review_tags(self, p: QPainter, doc: dict, W: int) -> None:
+        """Faixa na régua com o recado; clicar nela abre a parte na barra de verificação."""
+        for r, a, b in self._reviews():
+            if b < HEAD or a > W:
+                continue
+            q = QRectF(a, 0, b - a, RULER - 1)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(REVIEW if r["status"] == "pendente" else REVIEW_CHANGE))
+            p.drawRoundedRect(q, 4, 4)
+            t = "Verificar: " + r["message"] if r["status"] == "pendente" else "Mudança pedida: " + (r["answer"] or r["message"])
+            v = q.intersected(QRectF(HEAD, 0, W - HEAD, RULER))
+            if v.width() > 30:
+                p.setPen(QColor("#15121f"))
+                p.drawText(v.adjusted(6, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                           p.fontMetrics().elidedText(t.replace("\n", " "), Qt.TextElideMode.ElideRight, int(v.width() - 10)))
 
     def _buttons(self, tr: dict, y: float, h: float) -> list[tuple[str, QRectF, str, str]]:
         """(ação, área, ícone, dica) dos botões do cabeçalho."""
@@ -329,6 +465,8 @@ class Timeline(QAbstractScrollArea):
             if audio_h:
                 p.fillRect(wr, QColor("#1d3a35"))
             self._wave(p, cc, wr, bool(c["muted"] or tr["muted"]))
+            if self.show_beats and a and a.get("beats"):
+                self._beat_ticks(p, c if not trim else {**cc, "start": trim[0]}, a, wr)
         if c["kind"] == "text":
             p.setPen(QColor(255, 255, 255, 190))
             f = QFont(p.font())
@@ -490,7 +628,7 @@ class Timeline(QAbstractScrollArea):
             for c in tr["clips"]:
                 if c["id"] not in skip:
                     pts += [c["start"], c["start"] + c["duration"]]
-        return pts + [m["time"] for m in self.doc["markers"]]
+        return pts + [m["time"] for m in self.doc["markers"]] + [h[0] for h in self.beats()[0]]
 
     def _snapped(self, cands: list[float], skip: set[str], alt: bool) -> tuple[float, float | None]:
         """Deslocamento para encaixar algum dos tempos em um ponto próximo."""
@@ -525,6 +663,9 @@ class Timeline(QAbstractScrollArea):
         if k != "transition" and self.sel_transition:
             self.sel_transition = ""
         if k == "ruler" and e.position().x() >= HEAD:
+            r = next((r for r, a, b in self._reviews() if a <= e.position().x() <= b), None)
+            if r:
+                self.review_clicked.emit(r["id"])
             self.drag = {"mode": "scrub"}
             self._scrub(e.position().x())
         elif k == "button":
@@ -828,6 +969,7 @@ class Timeline(QAbstractScrollArea):
                 m.addAction("Separar o áudio", lambda: self._do(lambda: ed.extract_audio(c["id"])))
             if c["kind"] in ("video", "audio") and a.get("has_audio"):
                 m.addAction("Ativar som" if c["muted"] else "Silenciar", lambda: self._do(lambda: ed.set_properties(c["id"], muted=not c["muted"])))
+                m.addAction("Detectar batidas", lambda: self._do(lambda: self.ctx.media.detect_beats(c["asset_id"], client="Você", source="usuario")))
                 m.addAction("Transcrever a fala", lambda: self._do(lambda: self.ctx.transcripts.start(clip_id=c["id"], client="Você", source="usuario")))
             m.addSeparator()
             if c["kind"] == "image":

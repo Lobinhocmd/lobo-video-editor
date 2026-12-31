@@ -27,6 +27,28 @@ VIDEO_EFFECTS: dict[str, dict[str, Any]] = {
     "round_corners": {"label": "Cantos arredondados", "params": {"radius": (40, 0, 1000, "Raio (px)")}},
 }
 
+BANDS = {"principais": "Batidas principais", "grave": "Grave (bumbo)", "medio": "Médio (voz, caixa)", "agudo": "Agudo (chimbal)", "todas": "Todas as pancadas"}
+
+
+def _beat(label: str, amount: P, duration: float) -> dict[str, Any]:
+    return {"label": label, "params": {"amount": amount, "duration": (duration, 0.05, 2, "Duração (s)"),
+                                       "every": (1, 1, 16, "A cada (batidas)"), "band": ("principais", BANDS, None, "Reage a")}}
+
+
+# reagem às batidas detectadas na música da timeline (render/beatfx.py)
+BEAT_EFFECTS: dict[str, dict[str, Any]] = {
+    "beat_zoom": _beat("Pulsar (zoom)", (0.15, 0, 1, "Força"), 0.3),
+    "beat_jump": _beat("Pular", (0.06, 0, 0.5, "Altura"), 0.3),
+    "beat_shake": _beat("Tremer", (0.035, 0, 0.3, "Força"), 0.3),
+    "beat_tilt": _beat("Balançar", (6, 0, 90, "Graus"), 0.35),
+    "beat_stretch": _beat("Esticar (gelatina)", (0.2, 0, 0.8, "Força"), 0.45),
+    "beat_warp": _beat("Distorcer (ondas)", (0.6, 0, 3, "Força"), 0.35),
+    "beat_bulge": _beat("Inchar (lente)", (0.6, 0, 1.5, "Força"), 0.3),
+    "beat_glitch": _beat("Glitch", (0.7, 0, 3, "Força"), 0.25),
+    "beat_flash": _beat("Clarão", (0.35, 0, 1, "Força"), 0.2),
+}
+VIDEO_EFFECTS.update(BEAT_EFFECTS)
+
 AUDIO_EFFECTS: dict[str, dict[str, Any]] = {
     "lowpass": {"label": "Passa-baixa (abafar)", "params": {"frequency": (1200, 50, 20000, "Frequência (Hz)")}},
     "highpass": {"label": "Passa-alta (tirar graves)", "params": {"frequency": (120, 20, 10000, "Frequência (Hz)")}},
@@ -63,7 +85,11 @@ def validate_params(etype: str, params: dict[str, Any] | None, base: dict[str, A
             raise ValueError(f"O efeito '{etype}' não tem o parâmetro '{k}'. "
                              f"Parâmetros: {', '.join(sp) or 'nenhum'}.")
         d, lo, hi, _ = sp[k]
-        if isinstance(d, str):
+        if isinstance(lo, dict):
+            out[k] = str(v).strip().lower()
+            if out[k] not in lo:
+                raise ValueError(f"'{k}' de '{etype}' deve ser um destes: {', '.join(lo)} (recebido {v}).")
+        elif isinstance(d, str):
             out[k] = str(v)
         else:
             f = float(v)
@@ -76,6 +102,7 @@ def validate_params(etype: str, params: dict[str, Any] | None, base: dict[str, A
 def describe() -> dict[str, Any]:
     def one(cat: dict[str, Any]) -> dict[str, Any]:
         return {k: {"nome": v["label"], "parametros": {
-            pk: ({"padrao": pv[0], "min": pv[1], "max": pv[2], "descricao": pv[3]}) for pk, pv in v["params"].items()}}
+            pk: ({"padrao": pv[0], "opcoes": pv[1], "descricao": pv[3]} if isinstance(pv[1], dict) else
+                 {"padrao": pv[0], "min": pv[1], "max": pv[2], "descricao": pv[3]}) for pk, pv in v["params"].items()}}
             for k, v in cat.items()}
     return {"video": one(VIDEO_EFFECTS), "audio": one(AUDIO_EFFECTS)}

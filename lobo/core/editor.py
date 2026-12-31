@@ -141,8 +141,8 @@ class Editor:
             t["clips"] = [o if (o := old.get(c["id"])) is not None and o == c else c for c in t["clips"]]
         ot = {t["id"]: t for t in before["tracks"]}
         work["tracks"] = [o if (o := ot.get(t["id"])) is not None and o == t else t for t in work["tracks"]]
-        for k in ("assets", "transcriptions", "exports", "export", "markers", "transitions", "settings"):
-            if work[k] == before[k]:
+        for k in ("assets", "transcriptions", "exports", "export", "markers", "reviews", "transitions", "settings"):
+            if k in before and work.get(k) == before[k]:
                 work[k] = before[k]
 
     def _publish(self, before: dict, work: dict, label: str, merge: str | None) -> None:
@@ -455,6 +455,53 @@ class Editor:
         self._label = f"Importar {asset['name']}"
         self.require()["assets"][asset["id"]] = asset
         return asset
+
+    @operation("Detectar batidas")
+    def set_beats(self, asset_id: str, beats: dict[str, Any] | None) -> dict[str, Any]:
+        a = self.asset(asset_id)
+        if beats:
+            a["beats"] = beats
+        else:
+            a.pop("beats", None)
+        return {"asset_id": a["id"]}
+
+    @operation("Mover o corte")
+    def roll_cut(self, left_id: str | None, right_id: str, time: float) -> dict[str, Any]:
+        """Muda o instante do corte entre dois trechos colados, sem mexer no resto da timeline."""
+        tr, r = self._editable(right_id)
+        t = _time("time", time)
+        if abs(t - r["start"]) < 1e-4:
+            return self.summary(r, tr)
+        if left_id and t < r["start"]:
+            self.trim_clip(left_id, new_end=t)
+        self.trim_clip(right_id, new_start=t)
+        if left_id and t > self.clip(left_id)[1]["start"] + self.clip(left_id)[1]["duration"]:
+            self.trim_clip(left_id, new_end=t)
+        return self.summary(self.clip(right_id)[1], tr)
+
+    @operation("Encaixar cortes nas batidas")
+    def snap_cuts(self, track_id: str | None = None, reach: float = 0.25) -> dict[str, Any]:
+        """Leva cada corte fora do ritmo à batida mais próxima, se estiver a até reach segundos."""
+        from . import sync
+        doc = self.require()
+        fps = doc["settings"]["fps"]
+        if not sync.timeline_beats(doc):
+            raise EditorError("Nenhuma música com batidas detectadas na timeline. Use detect_beats antes.")
+        moved, skipped = [], []
+        for c in sync.check(doc, track_id):
+            if c["ok"]:
+                continue
+            t = round(round(c["beat"] * fps) / fps, 6)
+            if abs(c["offset"]) > reach:
+                skipped.append({"time": round(c["time"], 3), "clip_id": c["clip_id"], "reason": f"a batida mais próxima está a {abs(c['offset']) * 1000:.0f} ms"})
+                continue
+            try:
+                self.roll_cut(c["previous"], c["clip_id"], t)
+                moved.append({"clip_id": c["clip_id"], "from": round(c["time"], 3), "to": round(t, 3)})
+            except EditorError as e:
+                skipped.append({"time": round(c["time"], 3), "clip_id": c["clip_id"], "reason": str(e)})
+        self._label = f"Encaixar {len(moved)} cortes nas batidas"
+        return {"moved": moved, "skipped": skipped}
 
     @operation("Remover mídia da biblioteca")
     def remove_asset(self, asset_id: str, force: bool = False) -> dict[str, Any]:
@@ -1277,6 +1324,10 @@ class Editor:
         fx["params"] = catalog.validate_params(fx["type"], params, fx["params"])
         if "color" in fx["params"]:
             fx["params"]["color"] = _color(fx["params"]["color"])
+        if fx["type"] in catalog.BEAT_EFFECTS and "amount" in (params or {}):      # vale só em um trecho: muda a força ali, sem mexer no trecho
+            for k in c["keyframes"].get(f"{effect_id}.amount", ()):
+                if k["value"] > 0:
+                    k["value"] = max(1e-4, fx["params"]["amount"])
         if enabled is not None:
             fx["enabled"] = bool(enabled)
         return {"clip_id": clip_id, **copy.deepcopy(fx)}
@@ -1297,6 +1348,69 @@ class Editor:
         for k in [k for k in c["keyframes"] if k.startswith(effect_id + ".")]:
             del c["keyframes"][k]
         return {"removed_effect": effect_id, "type": fx["type"]}
+
+    @staticmethod
+    def _fx_span(c: dict, fx: dict) -> tuple[float, float]:
+        """Parte do elemento em que a força do efeito não é zero."""
+        ks = c["keyframes"].get(f"{fx['id']}.amount")
+        if not ks:
+            return 0.0, c["duration"]
+        on = [i for i, k in enumerate(ks) if k["value"] > 0]
+        if not on:
+            return 0.0, 0.0
+        i, j = on[0], on[-1]
+        return (0.0 if i == 0 else ks[i]["t"]), (ks[j + 1]["t"] if j + 1 < len(ks) else c["duration"])
+
+    @operation("Efeito no ritmo")
+    def add_beat_effects(self, effects: list[dict[str, Any]], clip_ids: list[str] | None = None, start: float | None = None,
+                         end: float | None = None) -> dict[str, Any]:
+        """Aplica efeitos de batida a vários elementos, ou só entre start e end. Um igual no mesmo pedaço é substituído."""
+        from . import sync
+        doc = self.require()
+        a, b = _time("start", start) if start is not None else 0.0, _time("end", end) if end is not None else 1e9
+        if b <= a:
+            raise EditorError("O fim do trecho precisa vir depois do começo.")
+        for e in effects:
+            if e["type"] not in catalog.BEAT_EFFECTS:
+                raise EditorError(f"'{e['type']}' não é um efeito de batida. Use: {', '.join(catalog.BEAT_EFFECTS)}.")
+        cs = [self._editable(i)[1] for i in clip_ids] if clip_ids else [self._editable(c["id"])[1] for c in sync.main_visuals(doc, a, b)]
+        cs = [c for c in cs if c["kind"] in VISUAL_KINDS and c["start"] < b - 1e-3 and c["start"] + c["duration"] > a + 1e-3]
+        if not cs:
+            raise EditorError("Nenhuma imagem, vídeo ou texto nesse trecho.")
+        out, replaced = [], 0
+        for c in cs:
+            t0, t1 = max(0.0, a - c["start"]), min(c["duration"], b - c["start"])
+            for e in effects:
+                for old in [f for f in c["effects"] if f["type"] == e["type"]]:
+                    x, y = self._fx_span(c, old)
+                    if x < t1 - 1e-3 and y > t0 + 1e-3:
+                        self.remove_effect(c["id"], old["id"])
+                        replaced += 1
+                fid = self.add_effect(c["id"], e["type"], e.get("params"))["effect_id"]
+                amt, key = self._fx(c, fid)["params"]["amount"], f"{fid}.amount"
+                if t0 > 1e-3:
+                    self._add_kf(c, key, 0.0, 0.0, "hold")
+                if t0 > 1e-3 or t1 < c["duration"] - 1e-3:
+                    self._add_kf(c, key, t0, amt, "hold")
+                if t1 < c["duration"] - 1e-3:
+                    self._add_kf(c, key, t1, 0.0, "hold")
+                out.append({"clip_id": c["id"], "effect_id": fid, "type": e["type"], "from": round(c["start"] + t0, 3), "to": round(c["start"] + t1, 3)})
+        self._label = f"{', '.join(catalog.spec(e['type'])['label'] for e in effects)} no ritmo em {len(cs)} elemento(s)"
+        return {"applied": out, "replaced": replaced}
+
+    @operation("Tirar efeitos de batida")
+    def remove_beat_effects(self, clip_ids: list[str] | None = None, types: list[str] | None = None) -> dict[str, Any]:
+        ids = clip_ids or [c["id"] for tr in self.require()["tracks"] if not tr["locked"] for c in tr["clips"]]
+        n = 0
+        for i in ids:
+            _, c = self._editable(i)
+            for f in [f for f in c["effects"] if f["type"] in catalog.BEAT_EFFECTS and (not types or f["type"] in types)]:
+                self.remove_effect(i, f["id"])
+                n += 1
+        if not n:
+            raise EditorError("Não há efeitos de batida para tirar aqui.")
+        self._label = f"Tirar {n} efeito(s) de batida"
+        return {"removed": n}
 
     def _clamp_fades(self, c: dict) -> None:
         for a, b in (("fade_in", "fade_out"), ("audio_fade_in", "audio_fade_out")):
@@ -1421,6 +1535,57 @@ class Editor:
             raise EditorError(f"Marcador '{marker_id}' não encontrado.")
         doc["markers"] = n
         return {"removed_marker": marker_id}
+
+    # ------------------------------------------------------------ partes para o usuário verificar
+    @operation("Pedir para verificar")
+    def request_reviews(self, parts: list[dict[str, Any]], by: str = "IA") -> list[dict[str, Any]]:
+        """Marca trechos que o usuário precisa olhar. Com id, refaz o pedido (depois de corrigir, por exemplo)."""
+        doc = self.require()
+        end = doc_duration(doc)
+        rs, out = doc.setdefault("reviews", []), []
+        for p in parts:
+            a, b = _time("start", p["start"]), _time("end", p["end"])
+            if b <= a:
+                raise EditorError("O fim da parte precisa vir depois do começo.")
+            if a >= end:
+                raise EditorError(f"A parte começa em {fmt_time(a)}, depois do fim do vídeo ({fmt_time(end)}).")
+            msg = str(p.get("message") or "").strip()[:400]
+            r = {"id": new_id("rv"), "start": a, "end": min(b, end), "message": msg, "by": str(by)[:40], "status": "pendente", "answer": "", "created": now_iso()}
+            if p.get("id"):
+                old = self._review(p["id"])
+                r["id"] = old["id"]
+                rs[rs.index(old)] = r
+            else:
+                rs.append(r)
+            out.append(copy.deepcopy(r))
+        done = [r for r in rs if r["status"] == "aprovado"]
+        for r in done[:-30]:
+            rs.remove(r)
+        rs.sort(key=lambda r: r["start"])
+        self._label = f"{by} pediu para verificar {len(parts)} parte(s)"
+        return out
+
+    def _review(self, rid: str) -> dict[str, Any]:
+        for r in self.require().get("reviews", []):
+            if r["id"] == rid:
+                return r
+        raise EditorError(f"Pedido de verificação '{rid}' não encontrado. Use get_reviews.")
+
+    @operation("Responder verificação")
+    def answer_review(self, review_id: str, ok: bool, answer: str = "") -> dict[str, Any]:
+        r = self._review(review_id)
+        r["status"], r["answer"] = "aprovado" if ok else "mudar", str(answer).strip()[:2000]
+        self._label = "Parte verificada: está bom" if ok else "Parte verificada: pedir mudança"
+        return copy.deepcopy(r)
+
+    @operation("Tirar pedidos de verificação")
+    def remove_reviews(self, ids: list[str] | None = None) -> dict[str, Any]:
+        doc = self.require()
+        for i in ids or ():
+            self._review(i)
+        n = len(doc.get("reviews", []))
+        doc["reviews"] = [r for r in doc.get("reviews", []) if ids and r["id"] not in ids]
+        return {"removed": n - len(doc["reviews"])}
 
 
 # ---------------------------------------------------------------- validações

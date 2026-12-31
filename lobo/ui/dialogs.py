@@ -1,6 +1,7 @@
 """Tela inicial, exportação e conexão com IA."""
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -483,6 +484,22 @@ class SettingsDialog(QDialog):
         yt.setToolTip("Vale para você e para a IA. A IA não consegue mudar esta opção.")
         yt.activated.connect(lambda _i: ctx.settings.set("youtube_policy", yt.currentData()))
         f.addRow("Downloads do YouTube", yt)
+        ff = QVBoxLayout()
+        ff.setSpacing(4)
+        self.ff = QCheckBox("Deixar a IA usar comandos do FFmpeg")
+        self.ff.setChecked(bool(ctx.settings.get("ai_ffmpeg")))
+        self.ff.setToolTip("Para o que o editor não faz sozinho. A IA não consegue ligar esta opção.\nOs comandos aparecem no painel de Atividades; "
+                           "não usam internet, tela, câmera nem microfone, e nunca substituem arquivos.")
+        self.ff.toggled.connect(lambda on: ctx.settings.set("ai_ffmpeg", on))
+        ff.addWidget(self.ff)
+        r = QHBoxLayout()
+        self.ff_st = label("", "dim", True)
+        self.ff_get = button("Baixar (cerca de 90 MB)", self._get_ffmpeg)
+        r.addWidget(self.ff_st, 1)
+        r.addWidget(self.ff_get)
+        ff.addLayout(r)
+        f.addRow("FFmpeg", ff)
+        self._ff_status()
         self.enc = label("", "dim", True)
         f.addRow("Codificadores de vídeo", self.enc)
         self._enc()
@@ -496,6 +513,27 @@ class SettingsDialog(QDialog):
         h.addStretch(1)
         h.addWidget(button("Fechar", self.accept, primary=True))
         v.addLayout(h)
+
+    def _ff_status(self) -> None:
+        from ..ffmpeg_cli import find, version
+        ok = bool(find() and find("ffprobe"))
+        self.ff_st.setText(f"Encontrado neste PC (versão {version()})" if ok else "Não encontrado neste PC. Baixe para a IA poder usar.")
+        self.ff_get.setVisible(not ok and sys.platform == "win32")
+
+    def _get_ffmpeg(self) -> None:
+        j = self.ctx.ffmpeg.download()
+        self.ff_get.setEnabled(False)
+        t = QTimer(self)
+
+        def tick() -> None:
+            self.ff_st.setText(j.message if not j.ended else j.error)
+            if j.ended:
+                t.stop()
+                self.ff_get.setEnabled(True)
+                if j.status == "done":
+                    self._ff_status()
+        t.timeout.connect(tick)
+        t.start(300)
 
     def _enc(self) -> None:
         e = self.ctx.exports.encoders

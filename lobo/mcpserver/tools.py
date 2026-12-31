@@ -146,9 +146,68 @@ def get_editor_status() -> dict:
                  "export_folder": str(ctx.settings.export_dir)}
     if d:
         out["revision"] = ctx.editor.revision
+        rv = d.get("reviews", [])
+        if rv:
+            out["reviews"] = {"waiting_for_user": sum(r["status"] == "pendente" for r in rv), "changes_requested": [_rv(r) for r in rv if r["status"] == "mudar"]}
     else:
         out["hint"] = "Nenhum projeto aberto. Use list_projects, open_project ou create_project."
     return out
+
+
+def _rv(r: dict) -> dict:
+    return {"review_id": r["id"], "start": r["start"], "end": r["end"], "message": r["message"], "status": r["status"],
+            **({"user_answer": r["answer"]} if r["answer"] else {})}
+
+
+class ReviewPart(BaseModel):
+    start: Time = Field(description="Começo da parte, na timeline")
+    end: Time = Field(description="Fim da parte")
+    message: str = Field(min_length=1, max_length=400, description="O que o usuário deve olhar e por quê, em uma frase simples. Ex.: 'O corte ficou bom aqui ou prefere mais lento?'")
+    review_id: Optional[str] = Field(default=None, description="Para pedir de novo a mesma parte depois de corrigir")
+
+
+@tool("sistema", lambda a: f"Pedindo para você verificar {len(a['parts'])} parte(s) do vídeo")
+def request_review(parts: Annotated[list[ReviewPart], Field(min_length=1, max_length=20)]) -> dict:
+    """PEDE PARA O USUÁRIO VERIFICAR UMA PARTE: marca o trecho na timeline com o seu nome e a mensagem; ele assiste com um clique e responde 'Está bom' ou 'Pedir mudança'. Use quando a decisão é de gosto ou você não consegue conferir sozinho (som, ritmo, movimento). Poucas partes, curtas e com pergunta clara. Leia as respostas com get_reviews."""
+    r = ctx.editor.request_reviews([{"start": parse_time(p.start), "end": parse_time(p.end), "message": p.message, "id": p.review_id} for p in parts], _caller()["client"])
+    return {"reviews": [_rv(x) for x in r], "next": "Avise o usuário na conversa que há partes marcadas para ele olhar. Depois da resposta dele, chame get_reviews."}
+
+
+@tool("sistema", lambda a: "Lendo o que você respondeu nas partes marcadas", True)
+def get_reviews(wait_seconds: Annotated[float, Field(ge=0, le=25, description="Espera até este tempo por uma resposta antes de voltar")] = 0) -> dict:
+    """Respostas do usuário às partes marcadas com request_review: pendente, aprovado ou mudar (com o que ele escreveu)."""
+    end, rs = time.time() + wait_seconds, ctx.editor.require().get("reviews", [])
+    seen = [r["status"] for r in rs]
+    while time.time() < end and any(s == "pendente" for s in seen) and [r["status"] for r in ctx.editor.require().get("reviews", [])] == seen:
+        time.sleep(0.25)
+    rs = ctx.editor.require().get("reviews", [])
+    return {"reviews": [_rv(r) for r in rs], "waiting_for_user": sum(r["status"] == "pendente" for r in rs)}
+
+
+@tool("sistema", lambda a: "Tirando marcas de verificação")
+def remove_reviews(review_ids: Annotated[Optional[list[str]], Field(description="Omitido = todas")] = None) -> dict:
+    """Tira da timeline as partes marcadas para verificar (quando já foram resolvidas)."""
+    return ctx.editor.remove_reviews(review_ids)
+
+
+@tool("render", lambda a: f"FFmpeg: {' '.join(map(str, a['args']))[:110]}")
+def run_ffmpeg(args: Annotated[list[str], Field(min_length=1, max_length=400, description=(
+                   "Argumentos do ffmpeg, um por item, SEM 'ffmpeg' e SEM o arquivo de saída. Use {asset_id} (com chaves) no lugar do caminho de uma mídia da biblioteca. "
+                   "Ex.: ['-i','{asset_1a2b}','-vf','minterpolate=fps=60','-c:a','copy']"))],
+               output: Annotated[Optional[str], Field(description="Só o nome do arquivo, ex.: 'suave.mp4' ou 'quadro_%03d.png'. Omitido = só analisa (volumedetect, silencedetect...) e devolve o log")] = None,
+               save_to: Annotated[Literal["projeto", "downloads"], Field(description="Onde fica o arquivo")] = "projeto",
+               import_result: Annotated[bool, Field(description="Colocar o resultado na biblioteca")] = True,
+               name: Annotated[str, Field(description="Nome na biblioteca")] = "") -> dict:
+    """COMANDO DIRETO DO FFMPEG, só se o usuário liberou nas Configurações. Use apenas para o que as outras ferramentas não fazem: o resultado é um arquivo novo, não uma edição que ele possa ajustar. Sem shell, rede, captura de tela/câmera nem substituição de arquivos."""
+    r = _wait(ctx.ffmpeg.run(args, output, save_to, import_result, name, **_caller()), 45)
+    return r
+
+
+@tool("sistema", lambda a: f"FFprobe: {' '.join(map(str, a['args']))[:110]}", True)
+def run_ffprobe(args: Annotated[list[str], Field(min_length=1, max_length=100, description=(
+                    "Argumentos do ffprobe, um por item, terminando no arquivo ou em {asset_id}. Ex.: ['-v','error','-show_streams','-of','json','{asset_1a2b}']"))]) -> dict:
+    """COMANDO DIRETO DO FFPROBE (só lê), se o usuário liberou o FFmpeg nas Configurações. Para dados comuns de uma mídia, list_project_assets já basta."""
+    return ctx.ffmpeg.probe(args)
 
 
 @tool("sistema", lambda a: "Lendo a posição do cursor", True)
@@ -167,11 +226,14 @@ def set_playhead_position(time: TimeA) -> dict:
 
 
 @tool("edicao", lambda a: "Reproduzindo" if a["action"] == "play" else "Pausando")
-def playback(action: Literal["play", "pause"]) -> dict:
-    """Reproduz ou pausa o visualizador para o usuário assistir."""
+def playback(action: Literal["play", "pause"],
+             speed: Annotated[Optional[float], Field(ge=0.1, le=2, description="Velocidade só para assistir: 0.25 ajuda a conferir cortes contra as batidas. Não altera o vídeo")] = None) -> dict:
+    """Reproduz ou pausa o visualizador para o usuário assistir, em velocidade normal ou lenta."""
     ctx.editor.require()
+    if speed:
+        ctx.player.set_rate(speed)
     ctx.player.play() if action == "play" else ctx.player.pause()
-    return {"playing": ctx.player.playing}
+    return {"playing": ctx.player.playing, "speed": ctx.player.rate}
 
 
 @tool("sistema", lambda a: "Vendo o que está selecionado", True)
@@ -220,7 +282,7 @@ def open_project(project: Annotated[str, Field(description="Nome, ID ou pasta do
 
 @tool("edicao", lambda a: "Salvando o projeto")
 def save_project() -> dict:
-    """Salva o projeto agora (há também salvamento automático)."""
+    """SALVA o projeto no computador do usuário. Chame sempre que terminar um pedido de edição, para nada se perder. (Há também uma cópia automática de recuperação a cada poucos segundos.)"""
     return ctx.projects.save()
 
 
@@ -558,6 +620,118 @@ def add_video_clip(asset_id: Optional[str] = None,
     """Coloca um vídeo (ou um trecho dele) na timeline. Sem track_id e start, encaixa no fim da V1."""
     return ctx.editor.add_media_clip(_asset_ref(asset_id, path), _pt(start), track_id, parse_time(source_in), _pt(source_out),
                                      on_overlap=on_overlap, fit=fit)
+
+
+def _beat_row(h: list) -> dict:
+    return {"time": round(h[0], 3), "band": h[1], "strength": h[2]}
+
+
+@tool("audio", lambda a: f"Procurando as batidas de {_nm(a['clip_id'] or a['asset_id'] or a['path'])}")
+def detect_beats(clip_id: Annotated[Optional[str], Field(description="Música na timeline (os tempos voltam no tempo da timeline)")] = None,
+                 asset_id: Annotated[Optional[str], Field(description="Ou uma música da biblioteca (tempos dentro do arquivo)")] = None,
+                 path: Annotated[Optional[str], Field(description="Ou um arquivo do PC")] = None,
+                 start: Annotated[Optional[Time], Field(description="Só batidas a partir daqui")] = None,
+                 end: Optional[Time] = None,
+                 count: Annotated[Optional[int], Field(ge=1, le=300, description="Quantos pontos de corte quer; fica com os mais fortes, espalhados")] = None,
+                 min_gap: Annotated[float, Field(ge=0.05, le=20, description="Distância mínima entre as batidas escolhidas, em segundos")] = 0.28,
+                 sensitivity: Annotated[float, Field(ge=0, le=1, description="Maior = acha pancadas mais fracas")] = 0.5) -> dict:
+    """ACHA AS BATIDAS da música para cortar no ritmo: separa grave, médio e agudo, mede o volume a cada 10 ms e marca as subidas bruscas. Devolve as mais fortes (quase sempre graves; onde o grave some, as agudas) e as desenha na timeline para o usuário. Corte nesses tempos e confira com check_beat_sync."""
+    from ..core import sync
+    from ..media.beats import choose
+    clip = ctx.editor.clip(clip_id)[1] if clip_id else None
+    aid = clip["asset_id"] if clip else _asset_ref(asset_id, path)
+    if not aid:
+        raise EditorError("Este elemento não tem som.")
+    a = ctx.editor.asset(aid)
+    if not a.get("beats") or abs(a["beats"].get("sensitivity", 0.5) - sensitivity) > 1e-6:
+        r = _wait(ctx.media.detect_beats(aid, sensitivity, **_caller()), 50)
+        if "job_id" in r:
+            return r
+        a = ctx.editor.asset(aid)
+    if not clip:                                    # usada uma vez só: responde já no tempo da timeline
+        used = [c for _, c in iter_clips(ctx.editor.require()) if c.get("asset_id") == aid]
+        clip = used[0] if len(used) == 1 else None
+    hits = sync.clip_hits(clip, a) if clip else a["beats"]["hits"]
+    t0, t1 = _pt(start) or 0.0, _pt(end) if end is not None else 1e9
+    got = choose(hits, t0, t1, min_gap, count)
+    sp = clip["speed"] if clip else 1
+    return {"asset_id": aid, "clip_id": clip["id"] if clip else None, "times_are": "timeline" if clip else "dentro do arquivo",
+            "bpm_estimate": round(a["beats"]["bpm"] * sp, 1) if a["beats"].get("bpm") else None, "all_hits": len(hits),
+            "beats": [_beat_row(h) for h in got[:300]], **({"note": "Lista cortada em 300; peça por partes com start/end."} if len(got) > 300 else {})}
+
+
+@tool("edicao", lambda a: "Encaixando os cortes nas batidas" if a["fix"] else "Conferindo os cortes contra as batidas")
+def check_beat_sync(fix: Annotated[bool, Field(description="Mover cada corte fora do ritmo para a batida mais próxima (só o corte anda; o resto fica no lugar)")] = False,
+                    track_id: Annotated[Optional[str], Field(description="Faixa dos cortes. Omitido = a que tem mais trechos")] = None,
+                    reach: Annotated[float, Field(ge=0.02, le=2, description="Com fix: distância máxima, em segundos, para mover um corte")] = 0.25) -> dict:
+    """CONFERE O RITMO: diz, corte por corte, quantos milésimos ele está adiantado ou atrasado em relação à batida mais próxima. Cortes onde a música não bate por perto ficam fora da conta. Exige detect_beats antes."""
+    from ..core import sync
+    out: dict[str, Any] = {}
+    if fix:
+        out.update(ctx.editor.snap_cuts(track_id, reach))
+    r = sync.check(ctx.editor.require(), track_id)
+    if not r:
+        raise EditorError("Preciso de uma música com batidas detectadas (detect_beats) e de cortes na timeline.")
+    near = [c for c in r if c["ok"] is not None]
+    out.update(on_beat=sum(c["ok"] for c in near), total=len(near), cuts_without_beat_nearby=[round(c["time"], 3) for c in r if c["ok"] is None][:100],
+               cuts=[{"time": round(c["time"], 3), "clip_id": c["clip_id"], "beat": c["beat"], "offset_ms": round(c["offset"] * 1000), "ok": c["ok"]} for c in near[:200]])
+    return out
+
+
+BeatKind = Literal[tuple(k[5:] for k in catalog.BEAT_EFFECTS)]                  # type: ignore[valid-type]
+
+
+def _ensure_beats() -> dict | None:
+    """Garante batidas na música da timeline. Devolve o andamento da tarefa se ela ainda não acabou."""
+    from ..core import sync
+    if sync.beat_clips(ctx.editor.require()):
+        return None
+    m = sync.music(ctx.editor.require())
+    if not m:
+        raise EditorError("Não há música na timeline. Coloque uma com add_audio antes: o efeito segue as batidas dela.")
+    r = _wait(ctx.media.detect_beats(m["asset_id"], 0.5, **_caller()), 50)
+    return r if "job_id" in r else None
+
+
+@tool("edicao", lambda a: f"Fazendo a imagem reagir às batidas: {', '.join(a['effects'])}")
+def add_beat_effect(effects: Annotated[list[BeatKind], Field(min_length=1, max_length=4, description=(
+                        "zoom = pulsa; jump = pula para cima; shake = treme; tilt = balança para os lados; stretch = estica como gelatina; "
+                        "warp = distorce em ondas; bulge = incha como lente; glitch = cores separadas e faixas deslocadas; flash = clarão"))],
+                    clip_ids: Annotated[Optional[list[str]], Field(description="Vídeos, imagens, textos ou formas. Omitido = todos os vídeos e imagens da faixa principal (no trecho)")] = None,
+                    start: Annotated[Optional[Time], Field(description="Só nesta parte da timeline: começo")] = None,
+                    end: Annotated[Optional[Time], Field(description="Fim da parte")] = None,
+                    intensity: Annotated[float, Field(ge=0.1, le=4, description="1 = força padrão; 0.5 = discreto; 2 = exagerado")] = 1.0,
+                    band: Annotated[Literal["principais", "grave", "medio", "agudo", "todas"], Field(description="A que pancadas reage")] = "principais",
+                    every: Annotated[int, Field(ge=1, le=16, description="2 = batida sim, batida não")] = 1,
+                    duration: Annotated[Optional[float], Field(ge=0.05, le=2, description="Segundos até voltar ao normal. Omitido = o melhor de cada efeito")] = None) -> dict:
+    """FAZ A IMAGEM PULAR, TREMER OU DISTORCER NO RITMO DA MÚSICA, em tudo ou só em uma parte. Detecta as batidas sozinho se preciso e acompanha a música se ela mudar de lugar. Chame uma vez por parte para variar: por exemplo zoom fraco no verso, shake + glitch no refrão. Repetir o mesmo efeito no mesmo trecho substitui o anterior. Confira com capture_frame nos tempos de look_at."""
+    from ..core import sync
+    from ..render.beatfx import FLASH_GAP, pulses
+    wait = _ensure_beats()
+    fx = []
+    for e in dict.fromkeys(effects):
+        d, lo, hi, _ = catalog.BEAT_EFFECTS[f"beat_{e}"]["params"]["amount"]
+        fx.append({"type": f"beat_{e}", "params": {"amount": min(hi, d * intensity), "band": band, "every": every, **({"duration": duration} if duration else {})}})
+    r = ctx.editor.add_beat_effects(fx, clip_ids, _pt(start), _pt(end))
+    if wait:
+        return {**r, "beats_job": wait, "note": "As batidas ainda estão sendo detectadas; a imagem começa a reagir quando terminar."}
+    doc = ctx.editor.require()
+    a, b = min(x["from"] for x in r["applied"]), max(x["to"] for x in r["applied"])
+    ts, fs = pulses(doc, band, every)
+    hit = [(float(t), float(f)) for t, f in zip(ts, fs) if any(x["from"] - 1e-3 <= t < x["to"] for x in r["applied"])]
+    r.update(beats_in_part=len(hit), look_at=sorted(round(t + 1 / doc["settings"]["fps"], 3) for t, _ in sorted(hit, key=lambda h: -h[1])[:4]))
+    if not hit:
+        r["note"] = f"Nenhuma batida '{band}' entre {a:.2f}s e {b:.2f}s: a imagem não vai se mexer aí. Tente band='todas' ou outro trecho."
+    elif "flash" in effects:
+        r["note"] = f"O clarão respeita um intervalo mínimo de {FLASH_GAP} s, por segurança de quem tem fotossensibilidade."
+    return r
+
+
+@tool("edicao", lambda a: "Tirando os efeitos no ritmo")
+def remove_beat_effects(clip_ids: Annotated[Optional[list[str]], Field(description="Omitido = de todos os elementos")] = None,
+                        effects: Annotated[Optional[list[BeatKind]], Field(description="Omitido = todos os tipos")] = None) -> dict:
+    """Tira os efeitos que reagem às batidas (os outros efeitos ficam)."""
+    return ctx.editor.remove_beat_effects(clip_ids, [f"beat_{e}" for e in effects] if effects else None)
 
 
 class Part(BaseModel):

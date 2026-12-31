@@ -19,6 +19,7 @@ DEFAULTS: dict[str, Any] = {
     "mcp_preferred_port": 0,       # 0 = porta livre escolhida pelo sistema
     "whisper_model": "base",
     "youtube_policy": "perguntar", # perguntar | livre | liberado (ver youtube_rules.POLICIES)
+    "ai_ffmpeg": False,            # a IA pode usar comandos do FFmpeg (só o usuário liga, nas Configurações)
     "recent_projects": [],
     "window": {},
     "first_run_done": False,

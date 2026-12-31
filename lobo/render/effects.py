@@ -8,7 +8,8 @@ import cv2
 import numpy as np
 
 from ..core.anim import effect_param
-from ..core.catalog import VIDEO_EFFECTS
+from ..core.catalog import BEAT_EFFECTS, VIDEO_EFFECTS
+from . import beatfx
 
 
 def hex_bgr(h: str) -> tuple[int, int, int]:
@@ -73,9 +74,14 @@ def _rounded(w: int, h: int, r: int) -> np.ndarray:
     return cv2.merge([m, m, m, m])
 
 
-def apply(img: np.ndarray, clip: dict[str, Any], t: float, scale: float, seed: int) -> np.ndarray:
-    """scale converte pixels do projeto em pixels deste quadro (raios e tamanhos)."""
-    fxs = [f for f in clip.get("effects", []) if f.get("enabled", True) and f["type"] in VIDEO_EFFECTS]
+_BEAT_PIXELS = ("beat_warp", "beat_bulge", "beat_glitch", "beat_flash")          # os outros movem o elemento inteiro (compositor)
+
+
+def apply(img: np.ndarray, clip: dict[str, Any], t: float, scale: float, seed: int,
+          beats: dict[str, dict[str, float]] | None = None) -> np.ndarray:
+    """scale converte pixels do projeto em pixels deste quadro (raios e tamanhos); beats são os efeitos de batida acesos agora."""
+    fxs = [f for f in clip.get("effects", []) if f.get("enabled", True) and f["type"] in VIDEO_EFFECTS
+           and (f["type"] not in BEAT_EFFECTS or (beats and f["id"] in beats and f["type"] in _BEAT_PIXELS))]
     if not fxs:
         return img
     opaque = bool(img[0, 0, 3] == 255 and img[-1, -1, 3] == 255 and img[:, :, 3].min() == 255)
@@ -145,6 +151,10 @@ def apply(img: np.ndarray, clip: dict[str, Any], t: float, scale: float, seed: i
             if not opaque:
                 al = img[:, :, 3]
                 img = cv2.min(img, cv2.merge([al, al, al, al]))
+        elif k == "beat_flash":
+            img = _lut(img, beatfx.flash(beats[f["id"]]), opaque)
+        elif k in _BEAT_PIXELS:
+            img = beatfx.distort(img, k, beats[f["id"]], opaque)
         elif k == "mirror_h":
             img = cv2.flip(img, 1)
         elif k == "mirror_v":

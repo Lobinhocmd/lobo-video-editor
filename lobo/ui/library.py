@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from ..core.catalog import AUDIO_EFFECTS, VIDEO_EFFECTS
+from ..core.catalog import AUDIO_EFFECTS, BEAT_EFFECTS, VIDEO_EFFECTS
 from ..core.model import TEXT_PRESETS, TRANSITIONS, fmt_time
 from ..media.probe import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT
 from ..youtube_rules import LABELS
@@ -385,13 +385,13 @@ class Library(QWidget):
         v.addWidget(label("Selecione um elemento e dê dois cliques no efeito, ou arraste o efeito até ele. Ajuste depois no painel à direita.", "dim", True))
         l = QListWidget()
         l.setDragEnabled(False)
-        for title, cat in (("IMAGEM", VIDEO_EFFECTS), ("SOM", AUDIO_EFFECTS)):
+        for title, cat in (("NO RITMO DA MÚSICA", BEAT_EFFECTS), ("IMAGEM", {k: e for k, e in VIDEO_EFFECTS.items() if k not in BEAT_EFFECTS}), ("SOM", AUDIO_EFFECTS)):
             h = QListWidgetItem(title)
             h.setFlags(Qt.ItemFlag.NoItemFlags)
             h.setForeground(QColor(theme.FAINT))
             l.addItem(h)
             for k, e in cat.items():
-                i = QListWidgetItem(theme.icon("effects" if cat is VIDEO_EFFECTS else "volume", theme.DIM), e["label"])
+                i = QListWidgetItem(theme.icon("beat" if cat is BEAT_EFFECTS else "volume" if cat is AUDIO_EFFECTS else "effects", theme.DIM), e["label"])
                 i.setData(ITEM, {"type": "effect", "id": k})
                 l.addItem(i)
         l.itemDoubleClicked.connect(lambda i: i.data(ITEM) and self.window().timeline.place(i.data(ITEM), 0, None))

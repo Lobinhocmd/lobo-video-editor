@@ -316,7 +316,7 @@ class Properties(QWidget):
         self.v.addWidget(label("Efeitos", "section"))
         for fx in c["effects"]:
             sp = catalog.spec(fx["type"])
-            fid = fx["id"]
+            fid, beat = fx["id"], fx["type"] in catalog.BEAT_EFFECTS
             h = QHBoxLayout()
             on = QCheckBox(sp["label"])
             on.setToolTip("Ligar ou desligar este efeito")
@@ -329,35 +329,40 @@ class Properties(QWidget):
             f.setContentsMargins(8, 0, 0, 6)
             self.v.addLayout(f)
             for pn, (df, lo, hi, lb) in sp["params"].items():
+                if isinstance(lo, dict):
+                    self._combo(f, lb, lo, lambda c, fid=fid, pn=pn, df=df: next((x["params"][pn] for x in c["effects"] if x["id"] == fid), df),
+                                lambda v, fid=fid, pn=pn: ed.update_effect(cid, fid, {pn: v}))
+                    continue
                 if isinstance(df, str):
                     cb = ColorButton()
                     cb.picked.connect(lambda v, fid=fid, pn=pn: self._do(lambda: ed.update_effect(cid, fid, {pn: v})))
                     self.up.append(lambda c, _t, fid=fid, pn=pn, cb=cb: cb.set(next((x["params"][pn] for x in c["effects"] if x["id"] == fid), "#000000")))
                     self._row(f, lb, cb)
                     continue
-                n = NumField(lo, hi, (hi - lo) / 100, 0 if hi - lo > 50 else 2, slider=(lo, min(hi, max(df * 4, lo + (hi - lo) * .2)) if hi > 1000 else hi))
+                n = NumField(lo, hi, 1 if pn == "every" else (hi - lo) / 100, 0 if hi - lo > 50 or pn == "every" else 3 if hi <= 0.5 else 2, slider=(lo, min(hi, max(df * 4, lo + (hi - lo) * .2)) if hi > 1000 else hi))
                 key = f"{fid}.{pn}"
 
-                def put(x: float, fid: str = fid, pn: str = pn, key: str = key) -> None:
+                def put(x: float, fid: str = fid, pn: str = pn, key: str = key, beat: bool = beat) -> None:
                     _, k = ed.clip(cid)
-                    if key in k["keyframes"]:
+                    if key in k["keyframes"] and not beat:
                         ed.add_keyframe(cid, key, max(k["start"], min(k["start"] + k["duration"], self.ctx.player.clock())), x)
                     else:
                         ed.update_effect(cid, fid, {pn: x}, _merge=key)
                 n.edited.connect(lambda x, put=put: self._do(lambda: put(x)))
 
-                def up(c: dict, t: float, n: NumField = n, fid: str = fid, pn: str = pn, key: str = key) -> None:
+                def up(c: dict, t: float, n: NumField = n, fid: str = fid, pn: str = pn, key: str = key, beat: bool = beat) -> None:
                     fx = next((x for x in c["effects"] if x["id"] == fid), None)
                     if fx:
-                        n.set(value_at(c, key, t) if key in c["keyframes"] else fx["params"][pn])
+                        n.set(value_at(c, key, t) if key in c["keyframes"] and not beat else fx["params"][pn])
                 self.up.append(up)
                 self._row(f, lb, n)
         b = QPushButton("Adicionar efeito")
         b.setIcon(theme.icon("plus"))
         m = QMenu(b)
         if c["kind"] != "audio":
+            bm = m.addMenu("No ritmo da música")
             for k, e in catalog.VIDEO_EFFECTS.items():
-                m.addAction(e["label"], lambda k=k: self._do(lambda: ed.add_effect(cid, k)))
+                (bm if k in catalog.BEAT_EFFECTS else m).addAction(e["label"], lambda k=k: self._do(lambda: ed.add_effect(cid, k)))
         if c["kind"] in ("video", "audio"):
             sm = m.addMenu("Som") if c["kind"] == "video" else m
             for k, e in catalog.AUDIO_EFFECTS.items():

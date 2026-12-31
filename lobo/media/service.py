@@ -85,6 +85,27 @@ class MediaService:
         self.analyze(asset)
         return asset
 
+    def detect_beats(self, asset_id: str, sensitivity: float = 0.5, *, client: str = "Editor", source: str = "sistema") -> Any:
+        """Acha as batidas em segundo plano e guarda na mídia."""
+        a = self.editor.asset(asset_id)
+        if not a.get("has_audio"):
+            raise EditorError(f"'{a['name']}' não tem som.")
+        folder = self.projects.folder
+
+        def run(job: Any) -> dict[str, Any]:
+            from .beats import detect
+            store = self.store
+            pcm = store.ensure_raw(a["id"], self.path(a), lambda p: self.jobs.progress(job, p * 0.4, "Lendo o som"), lambda: job.cancelled)
+            r = detect(pcm, sensitivity, lambda p: self.jobs.progress(job, 0.4 + p * 0.6, "Procurando as batidas"), lambda: job.cancelled)
+            if self.projects.folder != folder:
+                raise InterruptedError("O projeto foi trocado.")
+            if not r["hits"]:
+                raise RuntimeError("Não encontrei batidas neste som.")
+            self.editor.set_beats(a["id"], r)
+            return {"asset_id": a["id"], "bpm": r["bpm"], "hits": len(r["hits"]), "main": sum(h[3] for h in r["hits"])}
+        return self.jobs.submit("detect_beats", f"Procurando as batidas de \"{a['name']}\"", run, category="audio", client=client, source=source,
+                                target=a["name"])
+
     def register_generated(self, p: Path, name: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         info = probe(p)
         rel, _ = self.projects.store_file(p, "generated")

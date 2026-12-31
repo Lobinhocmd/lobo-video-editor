@@ -230,6 +230,14 @@ class Preview(QWidget):
         h.addWidget(self.play)
         h.addWidget(flat("next", "Próximo quadro (→)", lambda: self.step(1)))
         h.addWidget(flat("end", "Ir para o fim (End)", lambda: ctx.player.seek(1e9)))
+        self.rate = QComboBox()
+        for r, n in ((1.0, "1x"), (0.75, "0,75x"), (0.5, "0,5x"), (0.25, "0,25x"), (0.1, "0,1x")):
+            self.rate.addItem(n, r)
+        self.rate.setToolTip("Velocidade para assistir. Mais lento ajuda a ver se os cortes caem nas batidas; o som fica mais grave,\n"
+                             "mas continua exatamente junto da imagem. Não altera o projeto nem o vídeo exportado.")
+        self.rate.activated.connect(lambda _i: ctx.player.set_rate(self.rate.currentData()))
+        self.rate.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        h.addWidget(self.rate)
         h.addStretch(1)
         ic = label("")
         ic.setPixmap(theme.pixmap("volume", 16, theme.DIM))
@@ -254,6 +262,14 @@ class Preview(QWidget):
 
     def sizeHint(self) -> QSize:
         return QSize(760, 440)
+
+    def show_rate(self, r: float) -> None:
+        i = next((i for i in range(self.rate.count()) if abs(self.rate.itemData(i) - r) < 1e-3), -1)
+        if i < 0:
+            self.rate.addItem(f"{r:g}x".replace(".", ","), r)
+            i = self.rate.count() - 1
+        self.rate.setCurrentIndex(i)
+        self.rate.setStyleSheet("" if r == 1 else f"color: {theme.ACCENT};")
 
     def step(self, n: int) -> None:
         d = self.ctx.editor.doc

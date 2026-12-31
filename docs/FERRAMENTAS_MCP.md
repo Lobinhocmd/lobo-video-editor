@@ -1,12 +1,44 @@
 # Ferramentas MCP
 
-99 ferramentas. Tempos em segundos (`12.5`) ou texto (`"00:01:23.500"`). Arquivo gerado por `docs/gerar_ferramentas.py`.
+108 ferramentas. Tempos em segundos (`12.5`) ou texto (`"00:01:23.500"`). Arquivo gerado por `docs/gerar_ferramentas.py`.
 
 ## Consulta e sistema
 
 ### `get_editor_status`
 
 Estado geral: projeto aberto, posição do cursor, seleção, tarefas em andamento e conexões. Chame primeiro.
+
+### `request_review`
+
+PEDE PARA O USUÁRIO VERIFICAR UMA PARTE: marca o trecho na timeline com o seu nome e a mensagem; ele assiste com um clique e responde 'Está bom' ou 'Pedir mudança'. Use quando a decisão é de gosto ou você não consegue conferir sozinho (som, ritmo, movimento). Poucas partes, curtas e com pergunta clara. Leia as respostas com get_reviews.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `parts` | lista | **obrigatório** |  |
+
+### `get_reviews`
+
+Respostas do usuário às partes marcadas com request_review: pendente, aprovado ou mudar (com o que ele escreveu).
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `wait_seconds` | número | `0` | Espera até este tempo por uma resposta antes de voltar |
+
+### `remove_reviews`
+
+Tira da timeline as partes marcadas para verificar (quando já foram resolvidas).
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `review_ids` | lista |  | Omitido = todas |
+
+### `run_ffprobe`
+
+COMANDO DIRETO DO FFPROBE (só lê), se o usuário liberou o FFmpeg nas Configurações. Para dados comuns de uma mídia, list_project_assets já basta.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `args` | lista | **obrigatório** | Argumentos do ffprobe, um por item, terminando no arquivo ou em {asset_id}. Ex.: ['-v','error','-show_streams','-of','json','{asset_1a2b}'] |
 
 ### `get_playhead_position`
 
@@ -162,11 +194,12 @@ Move o cursor de reprodução; o usuário vê o quadro desse instante no visuali
 
 ### `playback`
 
-Reproduz ou pausa o visualizador para o usuário assistir.
+Reproduz ou pausa o visualizador para o usuário assistir, em velocidade normal ou lenta.
 
 | Parâmetro | Tipo | Padrão | Descrição |
 |---|---|---|---|
 | `action` | play \| pause | **obrigatório** |  |
+| `speed` | número |  | Velocidade só para assistir: 0.25 ajuda a conferir cortes contra as batidas. Não altera o vídeo |
 
 ### `create_project`
 
@@ -191,7 +224,7 @@ Abre um projeto existente. O que estava aberto é salvo antes.
 
 ### `save_project`
 
-Salva o projeto agora (há também salvamento automático).
+SALVA o projeto no computador do usuário. Chame sempre que terminar um pedido de edição, para nada se perder. (Há também uma cópia automática de recuperação a cada poucos segundos.)
 
 ### `set_project_settings`
 
@@ -262,6 +295,40 @@ Coloca um vídeo (ou um trecho dele) na timeline. Sem track_id e start, encaixa 
 | `source_out` | número \| texto |  | Fim do trecho dentro do vídeo original |
 | `fit` | contain \| cover \| stretch \| none |  |  |
 | `on_overlap` | error \| new_track \| overwrite \| ripple |  | Se o lugar estiver ocupado: error (padrão), new_track (outra faixa), overwrite (substitui o trecho) ou ripple (empurra os próximos) |
+
+### `check_beat_sync`
+
+CONFERE O RITMO: diz, corte por corte, quantos milésimos ele está adiantado ou atrasado em relação à batida mais próxima. Cortes onde a música não bate por perto ficam fora da conta. Exige detect_beats antes.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `fix` | sim/não | `False` | Mover cada corte fora do ritmo para a batida mais próxima (só o corte anda; o resto fica no lugar) |
+| `track_id` | texto |  | Faixa dos cortes. Omitido = a que tem mais trechos |
+| `reach` | número | `0.25` | Com fix: distância máxima, em segundos, para mover um corte |
+
+### `add_beat_effect`
+
+FAZ A IMAGEM PULAR, TREMER OU DISTORCER NO RITMO DA MÚSICA, em tudo ou só em uma parte. Detecta as batidas sozinho se preciso e acompanha a música se ela mudar de lugar. Chame uma vez por parte para variar: por exemplo zoom fraco no verso, shake + glitch no refrão. Repetir o mesmo efeito no mesmo trecho substitui o anterior. Confira com capture_frame nos tempos de look_at.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `effects` | lista | **obrigatório** | zoom = pulsa; jump = pula para cima; shake = treme; tilt = balança para os lados; stretch = estica como gelatina; warp = distorce em ondas; bulge = incha como lente; glitch = cores separadas e faixas deslocadas; flash = clarão |
+| `clip_ids` | lista |  | Vídeos, imagens, textos ou formas. Omitido = todos os vídeos e imagens da faixa principal (no trecho) |
+| `start` | número \| texto |  | Só nesta parte da timeline: começo |
+| `end` | número \| texto |  | Fim da parte |
+| `intensity` | número | `1.0` | 1 = força padrão; 0.5 = discreto; 2 = exagerado |
+| `band` | principais \| grave \| medio \| agudo \| todas | `principais` | A que pancadas reage |
+| `every` | inteiro | `1` | 2 = batida sim, batida não |
+| `duration` | número |  | Segundos até voltar ao normal. Omitido = o melhor de cada efeito |
+
+### `remove_beat_effects`
+
+Tira os efeitos que reagem às batidas (os outros efeitos ficam).
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `clip_ids` | lista |  | Omitido = de todos os elementos |
+| `effects` | lista |  | Omitido = todos os tipos |
 
 ### `add_video_parts`
 
@@ -721,7 +788,7 @@ Aplica um efeito visual. Os parâmetros podem ser animados com 'EFFECT_ID.parame
 | Parâmetro | Tipo | Padrão | Descrição |
 |---|---|---|---|
 | `clip_id` | texto | **obrigatório** | ID do elemento (veja get_timeline) |
-| `effect` | texto | **obrigatório** | brightness, contrast, saturation, hue, temperature, grayscale, sepia, invert, blur, sharpen, vignette, pixelate, grain, mirror_h, mirror_v, chroma_key, round_corners |
+| `effect` | texto | **obrigatório** | brightness, contrast, saturation, hue, temperature, grayscale, sepia, invert, blur, sharpen, vignette, pixelate, grain, mirror_h, mirror_v, chroma_key, round_corners, beat_zoom, beat_jump, beat_shake, beat_tilt, beat_stretch, beat_warp, beat_bulge, beat_glitch, beat_flash |
 | `params` | objeto |  | Veja list_effects |
 
 ### `update_effect`
@@ -761,6 +828,21 @@ Fonte, tamanho, cores, contorno, sombra, fundo, destaque da palavra falada, anim
 | `y` | número |  |  |
 
 ## Áudio
+
+### `detect_beats`
+
+ACHA AS BATIDAS da música para cortar no ritmo: separa grave, médio e agudo, mede o volume a cada 10 ms e marca as subidas bruscas. Devolve as mais fortes (quase sempre graves; onde o grave some, as agudas) e as desenha na timeline para o usuário. Corte nesses tempos e confira com check_beat_sync.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `clip_id` | texto |  | Música na timeline (os tempos voltam no tempo da timeline) |
+| `asset_id` | texto |  | Ou uma música da biblioteca (tempos dentro do arquivo) |
+| `path` | texto |  | Ou um arquivo do PC |
+| `start` | número \| texto |  | Só batidas a partir daqui |
+| `end` | número \| texto |  |  |
+| `count` | inteiro |  | Quantos pontos de corte quer; fica com os mais fortes, espalhados |
+| `min_gap` | número | `0.28` | Distância mínima entre as batidas escolhidas, em segundos |
+| `sensitivity` | número | `0.5` | Maior = acha pancadas mais fracas |
 
 ### `add_audio_effect`
 
@@ -963,6 +1045,18 @@ Corrige o texto de várias legendas da timeline em um único passo (um 'desfazer
 | `whole_word` | sim/não | `True` |  |
 
 ## Capturas e exportação
+
+### `run_ffmpeg`
+
+COMANDO DIRETO DO FFMPEG, só se o usuário liberou nas Configurações. Use apenas para o que as outras ferramentas não fazem: o resultado é um arquivo novo, não uma edição que ele possa ajustar. Sem shell, rede, captura de tela/câmera nem substituição de arquivos.
+
+| Parâmetro | Tipo | Padrão | Descrição |
+|---|---|---|---|
+| `args` | lista | **obrigatório** | Argumentos do ffmpeg, um por item, SEM 'ffmpeg' e SEM o arquivo de saída. Use {asset_id} (com chaves) no lugar do caminho de uma mídia da biblioteca. Ex.: ['-i','{asset_1a2b}','-vf','minterpolate=fps=60','-c:a','copy'] |
+| `output` | texto |  | Só o nome do arquivo, ex.: 'suave.mp4' ou 'quadro_%03d.png'. Omitido = só analisa (volumedetect, silencedetect...) e devolve o log |
+| `save_to` | projeto \| downloads | `projeto` | Onde fica o arquivo |
+| `import_result` | sim/não | `True` | Colocar o resultado na biblioteca |
+| `name` | texto |  | Nome na biblioteca |
 
 ### `capture_frame`
 
